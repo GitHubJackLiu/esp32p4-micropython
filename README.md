@@ -117,7 +117,29 @@ display.brightness(40)                            # 背光 0..100
 |---|---|---|
 | 面板时序 / 197 条 init / flush | `cmodules/dsi_panel`（C） | 带宽 1.28 MB/帧，Python 做不了 |
 | LVGL 核心与渲染 | 编入固件（C） | 版本钉死，不可运行时换 |
+| 触摸 → LVGL 输入 | `src/lib/indev.py`（Python） | I2C 轮询，无需 C |
 | 界面 / 事件 / 动画 | Python | `display.py` 之上随写随生效 |
+
+### 触摸输入 indev
+
+`display.init(touch=True)` 会自动创建触摸驱动并接入 LVGL。也可以手动：
+
+```python
+import indev
+indev.attach_touch()     # 自动按 board_config 建 GT9271 并绑定
+indev.get_touch()        # 取已有实例（**上层必须复用它，不要另建**）
+indev.stats()            # {'reads','presses','errors','last','touch':{'addr','errors','addr_flips'}}
+```
+
+> ⚠️ **不要重复创建触摸驱动**。GT9271 每次构造函数都会复位芯片，而地址由复位
+> 瞬间的 INT 电平决定（本板 INT 悬空），重复构造会把地址在 `0x5D` / `0x14`
+> 之间改掉，表现为「I2C 扫描到一个地址，驱动却在另一个地址读写」。
+> 实测启动日志里出现过这个问题，现已由 `indev.get_touch()` + `main.check_touch()`
+> 复用同一实例解决。
+
+驱动侧还做了运行期自恢复：`read()` 全路径捕获 `OSError`，节流 500 ms 重探两个
+候选地址并自动切换；`_read_cb` 再兜一层，**绝不让异常穿透到 LVGL 的 C 侧**
+（否则会直接打断主循环）。
 
 ### 自定义板级 ESP32_P4_WS34
 
@@ -127,7 +149,16 @@ display.brightness(40)                            # 背光 0..100
 |---|---|---|
 | `CONFIG_ESPTOOLPY_FLASHSIZE_32MB` | 32 MB | 板载 32 MB，官方通用板按 16 MB |
 | `partitions-32MiB.csv` | app **4 MB** | 编入 LVGL 后固件 2.65 MB，官方表只给 2032 KB 会溢出 |
-| Flash 模式/频率 | QIO / 80 MHz（**待生效**） | 原工程实测值；当前仍报 40 MHz DIO |
+| Flash 模式/频率 | QIO / **80 MHz ✓** | 原工程实测值；需 `REV_MIN_1` 才解锁（见下） |
+
+**Flash 80 MHz 的关键**：IDF 的 `ESPTOOLPY_FLASHFREQ_80M` 带
+`depends on !ESP32P4_REV_MIN_0`，而 `PRE_REV3` 变体为兼容 0.x 芯片设了
+`REV_MIN_0=y`，于是 80M 选项不可见、被压到 40M。本板实测 revision v1.0，
+`sdkconfig.board` 里抬到 `REV_MIN_1` 即解锁。代价是不再支持 0.x 芯片。
+
+> `esptool image-info` 报 `Flash mode: DIO` 是正常的 —— IDF 让 esptool 用 DIO
+> 烧 bootloader，bootloader 自己升级到 quad。判断成败要看最终 `sdkconfig` 的
+> `CONFIG_ESPTOOLPY_FLASHFREQ`，或 ROM 日志分频（`div:2` → `div:1`）。
 
 分区表文件放在仓库 `partitions/`，由 CI 拷到 `ports/esp32/`——因为 IDF 按
 **project 目录**解析 `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME`，不是 `boards/`。

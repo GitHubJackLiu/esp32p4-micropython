@@ -119,10 +119,18 @@
 
 阶段 1–2 不依赖任何 C 代码，可以立刻开始。阶段 3 才是真正烧时间的地方。
 
-**遗留**：Flash 仍是 40 MHz / DIO（`image_info` 实测），原工程跑的是 QIO + 80 MHz。
-`sdkconfig.board` 里已显式写 `FLASHFREQ_40M=n` + `FLASHFREQ_80M=y`，但未生效，
-需进一步查证（可能在 bootloader 侧另有约束）。这项影响 CPU 从 flash 取指的速度，
-做 UI 动画时会有感知。
+**Flash 80 MHz 已解锁**（2026-11-28 实测生效）。根因不在 flash 配置，而在**芯片修订下限**：
+IDF 的 `components/spi_flash/esp32p4/Kconfig.flash_freq` 里
+`ESPTOOLPY_FLASHFREQ_80M` 带 `depends on !ESP32P4_REV_MIN_0`，
+而上游 `PRE_REV3` 变体为兼容 0.x 芯片设了 `REV_MIN_0=y`，于是 80M 选项根本不可见、
+被强压到 40M。本板实测 revision **v1.0**，`sdkconfig.board` 里抬到 `REV_MIN_1` 即解锁，
+与原工程 `referCode` 的配置一致（其 `CONFIG_ESPTOOLPY_FLASHFREQ="80m"`）。
+
+> `image_info` 报 `Flash mode: DIO` 是**正常现象**，不是配置问题：IDF 让 esptool
+> 以 DIO 烧 bootloader，bootloader 启动后自行升级到 quad 模式
+> （`Kconfig.projbuild` 里 `default "dio" if ESPTOOLPY_FLASHMODE_QIO`）。
+> 这个字段不能用来判断 QIO 是否生效。权威依据是最终 `sdkconfig` 的
+> `CONFIG_ESPTOOLPY_FLASHFREQ`，以及 ROM 日志的分频值（`clock div:2` → `div:1`）。
 
 ---
 
