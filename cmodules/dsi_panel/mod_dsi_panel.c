@@ -301,6 +301,27 @@ static uint16_t *get_fillbuf(void) {
     return s_ctx.fillbuf;
 }
 
+// 同步版 draw_bitmap。
+//
+// DPI 面板开了 use_dma2d，帧缓冲拷贝是**异步**的：驱动内部用一把 draw_sem，
+// 每次拷贝前 xSemaphoreTake(sem, 0)（零超时）。如果上一次拷贝还没完成，
+// 会直接返回 ESP_ERR_INVALID_STATE(0x103)，而不是等待。
+//
+// 表现：单次调用完全正常，但连续快速调用（画网格、LVGL 每帧多次 flush）
+// 就会随机失败。这里改成「失败即等 1ms 重试」，最多 200ms。
+static esp_err_t draw_bitmap_sync(int x0, int y0, int x1, int y1, const void *buf) {
+    esp_err_t err = ESP_OK;
+    for (int i = 0; i < 200; i++) {
+        err = esp_lcd_panel_draw_bitmap(s_ctx.panel, x0, y0, x1, y1, buf);
+        if (err != ESP_ERR_INVALID_STATE) {
+            return err;   // 成功，或遇到非「上一帧未完成」类的真错误
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    ESP_LOGE(TAG, "draw_bitmap wait timeout at (%d,%d)-(%d,%d)", x0, y0, x1, y1);
+    return err;
+}
+
 // dsi_panel.fill(color) —— 全屏填充 RGB565
 static mp_obj_t dsi_fill(mp_obj_t color_obj) {
     if (!s_ctx.ready) {
@@ -317,7 +338,7 @@ static mp_obj_t dsi_fill(mp_obj_t color_obj) {
         buf[i] = color;
     }
 
-    esp_err_t err = esp_lcd_panel_draw_bitmap(s_ctx.panel, 0, 0, PANEL_W, PANEL_H, buf);
+    esp_err_t err = draw_bitmap_sync(0, 0, PANEL_W, PANEL_H, buf);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "[FAIL] draw_bitmap -> 0x%x", (unsigned)err);
         mp_raise_msg_varg(&mp_type_RuntimeError,
@@ -358,7 +379,7 @@ static mp_obj_t dsi_blit(size_t n_args, const mp_obj_t *args) {
                           (int)need, (int)bi.len);
     }
 
-    esp_err_t err = esp_lcd_panel_draw_bitmap(s_ctx.panel, x, y, x + w, y + h, bi.buf);
+    esp_err_t err = draw_bitmap_sync(x, y, x + w, y + h, bi.buf);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "[FAIL] blit draw_bitmap(%d,%d,%d,%d) -> 0x%x", x, y, w, h, (unsigned)err);
         mp_raise_msg_varg(&mp_type_RuntimeError,

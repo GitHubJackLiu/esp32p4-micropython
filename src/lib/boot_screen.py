@@ -23,8 +23,12 @@ GRID  = 0x3186   # 暗灰网格，不抢主体
 
 
 def _solid(n, color):
-    """n 个像素的 RGB565 小端字节串。"""
-    return bytearray((color & 0xFF, color >> 8)) * n
+    """n 个像素的 RGB565 小端字节串。
+
+    必须用 bytes 而不是 bytearray：MicroPython 不支持 bytearray * int
+    （CPython 支持，所以 host 侧测试发现不了这个差异）。
+    """
+    return bytes((color & 0xFF, color >> 8)) * n
 
 
 def _hline(panel, x, y, w, color):
