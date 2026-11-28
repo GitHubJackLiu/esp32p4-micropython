@@ -65,6 +65,21 @@ def connect(ssid, password, timeout=15):
     return False
 
 
+def wait_connected(timeout_s=15, poll_ms=250):
+    """等待联网（含 C6 自身启动 + hosted 建链 + WPA 握手）。
+
+    实测 C6 从**断电**到拿到 IP 需要十几秒：开机第 4 秒时仍是 STAT_IDLE，
+    一分钟后才稳定 STAT_GOT_IP。所以任何"需要联网"的逻辑都应该调这个，
+    而不是在开机瞬间判断。
+    """
+    w = wlan()
+    for _ in range(int(timeout_s * 1000 / poll_ms)):
+        if w.isconnected():
+            return True
+        time.sleep_ms(poll_ms)
+    return w.isconnected()
+
+
 def disconnect():
     w = wlan()
     try:

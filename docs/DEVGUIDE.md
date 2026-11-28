@@ -144,11 +144,18 @@ indev.stats()             # reads / presses / errors / touch{addr, addr_flips}
 ```python
 import net
 net.available()                       # 固件是否编入 WiFi
-net.scan()                            # 默认先等 2s（必须，见 §5）
+net.scan()                            # 默认先等 2s（必须，见下方坑）
 net.connect("SSID", "PASSWORD", timeout=15)
+net.wait_connected(timeout_s=15)      # 等联网，需要联网的业务逻辑应该用这个
 net.info()                            # {mac, status, connected, ifconfig, rssi}
 net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真通
 ```
+
+> ⏱ **C6 从断电到可用要十几秒**（C6 自身启动 + hosted 建链 + WPA 握手）。
+> 实测开机第 4 秒仍是 `STAT_IDLE`，一分钟左右才稳定 `STAT_GOT_IP`。
+> **任何需要联网的逻辑都不要在开机瞬间判断**，用 `net.wait_connected()`。
+> 平台的 `main.py` 也是这么处理的：自检里只等 1 秒就往下走，20 秒后在心跳里
+> 做一次延迟复查并打结论，避免拖慢开机。
 
 ---
 
@@ -168,6 +175,7 @@ net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真�
 | 80 MHz flash 配不上 | `FLASHFREQ_80M` 带 `depends on !ESP32P4_REV_MIN_0`，PRE_REV3 变体设了 `REV_MIN_0=y` | `sdkconfig.board` 里抬到 `REV_MIN_1`（本板 rev1.0） |
 | `USER_C_MODULES="a;b"` 构建崩 | Makefile 里 `-DUSER_C_MODULES=${...}` 未加引号，分号被 shell 当命令分隔符 | 只传 `cmodules/` 一个目录，由入口 cmake 汇总 |
 | `active(True)` 后立刻 `scan()` 返回 0 个 AP | hosted 链路尚未建好 | 等 1–2 秒再扫（`net.scan()` 已内置） |
+| 开机第 4 秒 WiFi 状态是 `STAT_IDLE` | C6 从断电到可用要十几秒（自身启动 + 建链 + WPA 握手） | 用 `net.wait_connected()`，不要在开机瞬间判断 |
 
 ---
 

@@ -331,12 +331,10 @@ def check_wifi():
             return
 
         w = net.wlan()
-        # hosted 链路建链 + C6 侧自动重连都需要时间（实测 1.5s 常常还不够），
-        # 但也不能无限等，否则开机被拖住。这里最多等 4 秒。
-        for _ in range(20):
-            if w.isconnected():
-                break
-            time.sleep_ms(200)
+        # C6 从断电到可用要十几秒（自身启动 + hosted 建链 + WPA 握手），
+        # 实测开机第 4 秒往往还是 STAT_IDLE。所以这里**只等 1 秒**，
+        # 不阻塞开机；真正的结论交给 heartbeat 里的延迟复查。
+        time.sleep_ms(1000)
         info = net.info()
 
         print(f"[✔] WiFi MAC {info['mac']}  {info['status']}")
@@ -346,11 +344,29 @@ def check_wifi():
             ok, detail = net.check_internet()
             print(f"    联网自检: {'通过' if ok else '失败'}  {detail}")
         else:
-            print("    未连上任何 AP。C6 的 NVS 里可能没有账号，"
-                  "需调用 net.connect(ssid, password)")
+            print("    C6 尚在启动/握手（约需十几秒），20 秒后复查；"
+                  "应用需要联网时用 net.wait_connected()")
     except Exception as e:
         print(f"[!] WiFi 初始化失败: {e}")
     print()
+
+
+def _report_wifi_late():
+    """开机约 20 秒后复查 WiFi —— C6 从断电到联网要十几秒，此时才有结论。"""
+    try:
+        import net
+
+        if not net.available():
+            return
+        if net.wait_connected(timeout_s=10):
+            info = net.info()
+            ok, detail = net.check_internet()
+            print(f"[wifi] 延迟复查: 已连接 IP={info['ifconfig'][0]} "
+                  f"RSSI={info.get('rssi')} 联网={'通过' if ok else '失败'}  {detail}")
+        else:
+            print("[wifi] 延迟复查: 仍未连接（C6 的 NVS 里可能没有可用账号）")
+    except Exception as e:
+        print(f"[wifi] 延迟复查失败: {e}")
 
 
 def heartbeat():
@@ -363,6 +379,10 @@ def heartbeat():
             tick = display.tick
     except ImportError:
         pass
+
+    # WiFi 延迟复查：开机那会儿 C6 还在启动，20 秒后才判断才准
+    wifi_pending = bool(cfg and getattr(cfg, "C6_WIFI_ENABLED", False))
+    wifi_at = time.ticks_add(time.ticks_ms(), 20000)
 
     loops = 0
     ticks = 0
@@ -377,6 +397,10 @@ def heartbeat():
         loops += 1
 
         now = time.ticks_ms()
+        if wifi_pending and time.ticks_diff(now, wifi_at) >= 0:
+            wifi_pending = False
+            _report_wifi_late()
+
         if time.ticks_diff(now, last_print) >= 5000:
             last_print = now
             msg = f"[hb] tick={ticks:06d} free={gc.mem_free() // 1024}K"
