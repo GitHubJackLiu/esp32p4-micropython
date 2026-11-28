@@ -24,6 +24,9 @@ DISPLAY = {
     "reset": 27,              # BSP_LCD_RST
     "backlight": 26,          # BSP_LCD_BACKLIGHT，PWM 调光
     "backlight_pwm_hz": 5000,
+    "backlight_pwm_bits": 10,
+    "backlight_active_low": True,   # BSP 用 LEDC output_invert=1；C 模块内部已处理极性
+    "backlight_ledc_chan": 7,       # C 模块固定用 LEDC ch7/timer3，避开 machine.PWM 默认从 ch0 分配
     "mipi_phy_ldo_chan": 3,   # LDO_VO3 → VDD_MIPI_DPHY
     "mipi_phy_ldo_mv": 2500,
     "timing": {

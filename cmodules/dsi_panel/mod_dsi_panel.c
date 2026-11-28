@@ -17,6 +17,7 @@
 #include "py/obj.h"
 
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -41,22 +42,85 @@
 #define DPI_CLK_MHZ    80
 #define FB_COUNT       1
 
+// 背光 PWM（对应 BSP 的 LEDC 配置）
+//   LEDC 10-bit / 5 kHz。BSP 用 output_invert=1，即 duty 值与引脚电平反相；
+//   这里不用 invert 标志，改为在 duty 计算上取反，效果完全等价且少依赖一个 API 字段：
+//     非反相 LEDC：duty=1023 -> 引脚持续高 -> 背光灭（低有效）
+//                  duty=0    -> 引脚持续低 -> 背光最亮
+//   故 brightness pct -> duty = 1023 * (100 - pct) / 100
+//   通道用 7 / timer 3：MicroPython 的 machine.PWM 从通道 0 开始分配，
+//   取高位通道可尽量避免与用户 PWM 抢占（占用 8 路 PWM 后才会冲突）。
+#define BL_LEDC_MODE   LEDC_LOW_SPEED_MODE
+#define BL_LEDC_TIMER  LEDC_TIMER_3
+#define BL_LEDC_CHAN   LEDC_CHANNEL_7
+#define BL_DUTY_MAX    1023
+
 #define CMD_COUNT (sizeof(jd9365_800x800_init_cmds) / sizeof(jd9365_800x800_init_cmds[0]))
 
 static const char *TAG = "dsi_panel";
 
 static struct {
     bool ready;
+    bool bl_ready;
+    int bl_pct;              // 当前亮度 0..100，-1 表示尚未设置
+    uint16_t *fillbuf;       // 复用的全屏填充缓冲（PSRAM，1.28 MB）
     esp_lcd_dsi_bus_handle_t bus;
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
     esp_ldo_channel_handle_t ldo;
-} s_ctx;
+} s_ctx = { .bl_pct = -1 };
 
-// 背光低电平有效：BSP 的 LEDC 配了 output_invert=1，duty=0 时引脚为高（灭）。
-// 直接 GPIO 控制时，低电平才是亮。写反的话屏初始化正常但看不到任何画面。
-static void bl_set(bool on) {
-    gpio_set_level(PIN_LCD_BL, on ? 0 : 1);
+// 背光 PWM 初始化。duty 先给最大值 = 引脚高电平 = 灭，避免上电白屏。
+static esp_err_t bl_init(void) {
+    ledc_timer_config_t tcfg = {
+        .speed_mode = BL_LEDC_MODE,
+        .duty_resolution = LEDC_TIMER_10_BIT,
+        .timer_num = BL_LEDC_TIMER,
+        .freq_hz = 5000,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    esp_err_t err = ledc_timer_config(&tcfg);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    ledc_channel_config_t ccfg = {
+        .gpio_num = PIN_LCD_BL,
+        .speed_mode = BL_LEDC_MODE,
+        .channel = BL_LEDC_CHAN,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = BL_LEDC_TIMER,
+        .duty = BL_DUTY_MAX,      // 引脚高 -> 背光灭
+        .hpoint = 0,
+    };
+    err = ledc_channel_config(&ccfg);
+    if (err != ESP_OK) {
+        return err;
+    }
+    s_ctx.bl_ready = true;
+    s_ctx.bl_pct = 0;
+    return ESP_OK;
+}
+
+// 设置亮度 0..100（0 = 全灭，100 = 最亮）
+static esp_err_t bl_set_pct(int pct) {
+    if (!s_ctx.bl_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (pct < 0) {
+        pct = 0;
+    } else if (pct > 100) {
+        pct = 100;
+    }
+    uint32_t duty = ((uint32_t)BL_DUTY_MAX * (uint32_t)(100 - pct)) / 100u;
+    esp_err_t err = ledc_set_duty(BL_LEDC_MODE, BL_LEDC_CHAN, duty);
+    if (err == ESP_OK) {
+        err = ledc_update_duty(BL_LEDC_MODE, BL_LEDC_CHAN);
+    }
+    if (err == ESP_OK) {
+        s_ctx.bl_pct = pct;
+    }
+    return err;
 }
 
 static void panel_release(void) {
@@ -76,7 +140,11 @@ static void panel_release(void) {
         esp_ldo_release_channel(s_ctx.ldo);
         s_ctx.ldo = NULL;
     }
-    bl_set(false);
+    bl_set_pct(0);
+    if (s_ctx.fillbuf) {
+        heap_caps_free(s_ctx.fillbuf);
+        s_ctx.fillbuf = NULL;
+    }
     s_ctx.ready = false;
 }
 
@@ -102,17 +170,14 @@ static mp_obj_t dsi_init(void) {
     ESP_LOGI(TAG, "     init_cmds=%d, fb_count=%d, rst=GPIO%d, bl=GPIO%d(active-low)",
              (int)CMD_COUNT, FB_COUNT, PIN_LCD_RST, PIN_LCD_BL);
 
-    // 步骤 1：背光引脚，先关灯避免上电白屏
-    ESP_LOGI(TAG, "[1/6] backlight GPIO%d -> OFF", PIN_LCD_BL);
-    gpio_config_t bl_cfg = {
-        .pin_bit_mask = 1ULL << PIN_LCD_BL,
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    gpio_config(&bl_cfg);
-    bl_set(false);
+    // 步骤 1：背光 PWM，duty 给满（= 灭），避免上电白屏
+    ESP_LOGI(TAG, "[1/6] backlight PWM GPIO%d (LEDC ch%d, 10bit@5kHz) -> 0%%", PIN_LCD_BL,
+             BL_LEDC_CHAN);
+    err = bl_init();
+    if (err != ESP_OK) {
+        fail(err, "backlight_pwm_init");
+    }
+    ESP_LOGI(TAG, "      pwm ok, backlight off");
 
     // 步骤 2：MIPI DPHY 供电，让 PHY 从 No Power 进入 Shutdown
     ESP_LOGI(TAG, "[2/6] MIPI PHY power: LDO ch%d @%dmV", LDO_CHAN_NO, LDO_VOLTAGE_MV);
@@ -220,6 +285,22 @@ static mp_obj_t dsi_init(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(dsi_init_obj, dsi_init);
 
+// 取全屏填充缓冲（首次调用时从 PSRAM 分配，之后复用，避免每次 fill 都 malloc 1.28MB）
+static uint16_t *get_fillbuf(void) {
+    if (s_ctx.fillbuf == NULL) {
+        size_t bytes = (size_t)PANEL_W * PANEL_H * sizeof(uint16_t);
+        s_ctx.fillbuf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_ctx.fillbuf == NULL) {
+            ESP_LOGE(TAG, "[FAIL] PSRAM alloc %d bytes failed, free=%d", (int)bytes,
+                     (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+            mp_raise_msg(&mp_type_MemoryError,
+                         MP_ERROR_TEXT("PSRAM alloc failed (need 1.28MB)"));
+        }
+        ESP_LOGI(TAG, "fillbuf allocated at %p (reused afterwards)", (void *)s_ctx.fillbuf);
+    }
+    return s_ctx.fillbuf;
+}
+
 // dsi_panel.fill(color) —— 全屏填充 RGB565
 static mp_obj_t dsi_fill(mp_obj_t color_obj) {
     if (!s_ctx.ready) {
@@ -228,26 +309,15 @@ static mp_obj_t dsi_fill(mp_obj_t color_obj) {
 
     uint16_t color = (uint16_t)mp_obj_get_int(color_obj);
     size_t npx = (size_t)PANEL_W * PANEL_H;
-    size_t bytes = npx * sizeof(uint16_t);
+    uint16_t *buf = get_fillbuf();
 
-    ESP_LOGI(TAG, "fill color=0x%04x, %d px, need %d bytes from PSRAM",
-             (unsigned)color, (int)npx, (int)bytes);
-
-    uint16_t *buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (buf == NULL) {
-        ESP_LOGE(TAG, "[FAIL] PSRAM alloc %d bytes failed, free=%d",
-                 (int)bytes, (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("PSRAM alloc failed (need 1.28MB)"));
-    }
-    ESP_LOGI(TAG, "      buffer=%p", (void *)buf);
+    ESP_LOGI(TAG, "fill color=0x%04x, %d px", (unsigned)color, (int)npx);
 
     for (size_t i = 0; i < npx; i++) {
         buf[i] = color;
     }
 
     esp_err_t err = esp_lcd_panel_draw_bitmap(s_ctx.panel, 0, 0, PANEL_W, PANEL_H, buf);
-    heap_caps_free(buf);
-
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "[FAIL] draw_bitmap -> 0x%x", (unsigned)err);
         mp_raise_msg_varg(&mp_type_RuntimeError,
@@ -260,11 +330,67 @@ static mp_obj_t dsi_fill(mp_obj_t color_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(dsi_fill_obj, dsi_fill);
 
-// dsi_panel.backlight(True/False) —— 低电平有效
-static mp_obj_t dsi_backlight(mp_obj_t on_obj) {
-    bool on = mp_obj_is_true(on_obj);
-    bl_set(on);
-    ESP_LOGI(TAG, "backlight %s (GPIO%d=%d)", on ? "ON" : "OFF", PIN_LCD_BL, on ? 0 : 1);
+// dsi_panel.blit(x, y, w, h, buf) —— 把一块 RGB565 数据贴到指定区域
+// buf 支持 bytes / bytearray / memoryview，长度须 >= w*h*2，字节序小端。
+// LVGL 的 flush 回调最终就是调这个。
+static mp_obj_t dsi_blit(size_t n_args, const mp_obj_t *args) {
+    if (!s_ctx.ready) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("call init() first"));
+    }
+
+    int x = mp_obj_get_int(args[0]);
+    int y = mp_obj_get_int(args[1]);
+    int w = mp_obj_get_int(args[2]);
+    int h = mp_obj_get_int(args[3]);
+
+    mp_buffer_info_t bi;
+    mp_get_buffer_raise(args[4], &bi, MP_BUFFER_READ);
+
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > PANEL_W || y + h > PANEL_H) {
+        mp_raise_msg_varg(&mp_type_ValueError,
+                          MP_ERROR_TEXT("blit area out of range: x=%d y=%d w=%d h=%d (max %dx%d)"),
+                          x, y, w, h, PANEL_W, PANEL_H);
+    }
+    size_t need = (size_t)w * (size_t)h * sizeof(uint16_t);
+    if (bi.len < need) {
+        mp_raise_msg_varg(&mp_type_ValueError,
+                          MP_ERROR_TEXT("blit buffer too small: need %d, got %d"),
+                          (int)need, (int)bi.len);
+    }
+
+    esp_err_t err = esp_lcd_panel_draw_bitmap(s_ctx.panel, x, y, x + w, y + h, bi.buf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "[FAIL] blit draw_bitmap(%d,%d,%d,%d) -> 0x%x", x, y, w, h, (unsigned)err);
+        mp_raise_msg_varg(&mp_type_RuntimeError,
+                          MP_ERROR_TEXT("blit failed (0x%x)"), (unsigned)err);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(dsi_blit_obj, 5, 5, dsi_blit);
+
+// dsi_panel.backlight(True/False/0..100)
+//   True / False 保持兼容；整数按亮度百分比处理。
+static mp_obj_t dsi_backlight(mp_obj_t arg) {
+    int pct;
+    if (mp_obj_is_int(arg)) {
+        pct = mp_obj_get_int(arg);
+    } else {
+        pct = mp_obj_is_true(arg) ? 100 : 0;
+    }
+    if (pct < 0) {
+        pct = 0;
+    } else if (pct > 100) {
+        pct = 100;
+    }
+
+    esp_err_t err = bl_set_pct(pct);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "[FAIL] backlight set %d%% -> 0x%x", pct, (unsigned)err);
+        mp_raise_msg_varg(&mp_type_RuntimeError,
+                          MP_ERROR_TEXT("backlight failed (0x%x)"), (unsigned)err);
+    }
+    ESP_LOGI(TAG, "backlight %d%% (duty=%d)", pct,
+             (int)(((uint32_t)BL_DUTY_MAX * (uint32_t)(100 - pct)) / 100u));
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(dsi_backlight_obj, dsi_backlight);
@@ -279,7 +405,7 @@ static MP_DEFINE_CONST_FUN_OBJ_0(dsi_deinit_obj, dsi_deinit);
 
 // dsi_panel.info() -> dict
 static mp_obj_t dsi_info(void) {
-    mp_obj_t d = mp_obj_new_dict(12);
+    mp_obj_t d = mp_obj_new_dict(13);
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_ready), mp_obj_new_bool(s_ctx.ready));
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_width), MP_ROM_INT(PANEL_W));
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_height), MP_ROM_INT(PANEL_H));
@@ -291,6 +417,7 @@ static mp_obj_t dsi_info(void) {
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_init_cmds), MP_ROM_INT(CMD_COUNT));
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_rst_pin), MP_ROM_INT(PIN_LCD_RST));
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_bl_pin), MP_ROM_INT(PIN_LCD_BL));
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_brightness), MP_ROM_INT(s_ctx.bl_pct));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(dsi_info_obj, dsi_info);
@@ -299,6 +426,7 @@ static const mp_rom_map_elem_t dsi_panel_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_dsi_panel) },
     { MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&dsi_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_fill), MP_ROM_PTR(&dsi_fill_obj) },
+    { MP_ROM_QSTR(MP_QSTR_blit), MP_ROM_PTR(&dsi_blit_obj) },
     { MP_ROM_QSTR(MP_QSTR_backlight), MP_ROM_PTR(&dsi_backlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&dsi_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_info), MP_ROM_PTR(&dsi_info_obj) },

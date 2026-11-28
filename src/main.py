@@ -227,6 +227,45 @@ def check_charger():
     print()
 
 
+def check_display(backlight_pct=60):
+    """屏幕自检：初始化 DSI 面板 → 画自检图样 → 背光渐亮。
+
+    屏幕是最直观的「固件是否活着」指示器，放在自检最前面。
+    dsi_panel 是 C 模块，官方固件里没有，所以必须容错跳过。
+    """
+    try:
+        import dsi_panel
+    except ImportError:
+        print("[–] dsi_panel 未编入本固件，跳过屏幕自检（需自编译固件）")
+        print()
+        return
+
+    try:
+        info = dsi_panel.info()
+        if not info.get("ready"):
+            dsi_panel.init()
+            info = dsi_panel.info()
+
+        import boot_screen
+
+        boot_screen.draw(dsi_panel, info["width"], info["height"])
+
+        # 背光渐亮，避免突然全亮刺眼，也能顺便验证 PWM 是否线性
+        for pct in range(0, backlight_pct + 1, 10):
+            dsi_panel.backlight(pct)
+            time.sleep_ms(40)
+        dsi_panel.backlight(backlight_pct)
+
+        print(f"[✔] 屏 {info['width']}x{info['height']} {info['driver']} 已点亮，"
+              f"{info['lanes']}-lane@{info['lane_mbps']}Mbps DPI {info['dpi_mhz']}MHz，"
+              f"背光 {backlight_pct}%")
+        print("    图样: 100px 网格验偏移缩放 | 白框验全幅 | 角块 红左上/绿右上/蓝左下/白右下 | 中带 RGBW")
+    except Exception as e:
+        print(f"[!] 屏幕初始化失败: {e}")
+        print("    常见原因: LDO 供电异常 / DSI 排线松动 / 背光 PWM 通道冲突")
+    print()
+
+
 def heartbeat():
     tick = 0
     while True:
@@ -238,6 +277,7 @@ def heartbeat():
 def main():
     banner()
     show_config()
+    check_display()
     scan_i2c()
     check_power_key()
     check_touch()
