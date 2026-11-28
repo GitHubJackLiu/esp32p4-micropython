@@ -120,14 +120,21 @@ def cmd_download(cfg: dict) -> None:
     print(f"[✔] 保存到 {dest}  ({dest.stat().st_size / 1048576:.1f} MiB)")
 
 
-def cmd_flash(cfg: dict, port: str | None, erase: bool, baud: int | None) -> None:
-    name = firmware_name(cfg)
-    fw = FIRMWARE_DIR / name
-    if not fw.exists():
-        print(f"[i] 本地没有固件，先下载 {name}")
-        cmd_download(cfg)
-    if not fw.exists():
-        sys.exit("[x] 固件缺失，中止。")
+def cmd_flash(cfg: dict, port: str | None, erase: bool, baud: int | None,
+              fw_path: str | None = None) -> None:
+    if fw_path:
+        fw = Path(fw_path)
+        if not fw.exists():
+            sys.exit(f"[x] 指定的固件不存在: {fw}")
+        print(f"[i] 使用指定固件: {fw.name}  ({fw.stat().st_size / 1048576:.2f} MiB)")
+    else:
+        name = firmware_name(cfg)
+        fw = FIRMWARE_DIR / name
+        if not fw.exists():
+            print(f"[i] 本地没有固件，先下载 {name}")
+            cmd_download(cfg)
+        if not fw.exists():
+            sys.exit("[x] 固件缺失，中止。")
 
     p = pick_port(cfg, port)
     baud = baud or cfg["flash"]["baud"]
@@ -160,6 +167,7 @@ def main() -> None:
     ap.add_argument("--flash", action="store_true", help="烧录固件")
     ap.add_argument("--port", help="串口，如 COM5")
     ap.add_argument("--baud", type=int, help="烧录波特率，默认取 config")
+    ap.add_argument("--firmware", help="指定固件 bin 路径（默认按 config 命名去 firmware/ 找）")
     ap.add_argument("--no-erase", dest="erase", action="store_false", help="不擦除 Flash")
     ap.set_defaults(erase=True)
     a = ap.parse_args()
@@ -180,7 +188,7 @@ def main() -> None:
         cmd_download(cfg)
         return
     if a.flash:
-        cmd_flash(cfg, a.port, a.erase, a.baud)
+        cmd_flash(cfg, a.port, a.erase, a.baud, a.firmware)
         return
     ap.print_help()
     print(f"\n当前固件目标: {firmware_name(cfg)}")

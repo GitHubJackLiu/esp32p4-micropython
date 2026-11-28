@@ -61,6 +61,30 @@ docs/PORTING.md       移植可行性评估与分阶段路线
 - **除屏幕外都能落地**：GPIO/I2C/UART/PWM/SD/ADC 直接可用；GT911/ES8311/ES7210/RTC/充电 IC 用纯 Python 写寄存器驱动。
 - **MIPI-DSI 屏是真风险**：官方 MicroPython 不暴露 `esp_lcd`/DSI，且社区现成方案都针对别的屏（ST7701 800×480、DFRobot 5″）。JD9365 800×800 需要自写 C 模块，详见 `docs/PORTING.md` 阶段 3。
 
+## 云编译
+
+`firmware.yml` 手动触发（Actions → **build-firmware** → Run workflow），产物为
+`firmware.bin` + `.elf/.map`，在 Actions 页面的 artifact 里下载。
+
+**构建方式**：在 runner 上 `git clone` ESP-IDF v5.5.2 源码 + `./install.sh`，
+与 MicroPython 官方 CI（`ports_esp32.yml`）完全一致。
+
+> ⚠️ **不要改回 `espressif/idf` 容器**。实测容器方式在 `make submodules` 阶段稳定失败：
+> ```
+> CMake Error: Missing required kconfig option after retry.
+> WARNING: Kconfig variables used in "if" clauses but not found:
+>   ESP_HOSTED_HOST_USB_CDC_ACM_MANIFEST ...
+> ```
+> 原因是预构建镜像里 `esp_hosted` 的 Kconfig 未被完整加载，kconfiggen 产出残缺 sdkconfig。
+
+缓存了 `esp-idf` 与 `~/.espressif`，首次约 10 分钟，之后 4–6 分钟。
+
+烧 CI 产物：
+
+```bash
+python tools/flash.py --flash --firmware <下载解压后的.bin>
+```
+
 ## 版本锚点
 
 | 组件 | 版本 | 依据 |
