@@ -1,0 +1,58 @@
+name: ci
+
+# 阶段 A：只校验应用层代码，不编译固件。秒级完成，适合每次 push。
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  app-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 语法检查（device 侧代码）
+        run: |
+          python -m compileall -q src && echo "[✔] src/ 语法通过"
+
+      - name: 主机侧工具语法检查
+        run: |
+          python -m compileall -q tools && echo "[✔] tools/ 语法通过"
+
+      - name: 关键约束自检
+        run: |
+          python - <<'PY'
+          import json
+          cfg = json.load(open("config/board.json", encoding="utf-8"))
+          off = cfg["flash"]["offset"].lower()
+          assert off == "0x2000", f"ESP32-P4 烧录偏移必须是 0x2000，当前 {off}"
+          assert cfg["chip"] == "esp32p4", "chip 必须是 esp32p4"
+
+          # 芯片修订与固件变体必须匹配，否则烧上去静默不启动
+          rev = str(cfg["chip_rev"])
+          variant = cfg["micropython"]["variant"]
+          if not rev.startswith("3."):
+              assert variant.startswith("PRE_REV3"), (
+                  f"芯片修订 {rev}（rev 3.0 以下）必须用 PRE_REV3 变体，当前配置是 {variant}"
+              )
+          print("[✔] board.json 约束校验通过:", f"rev={rev}", f"variant={variant}", off)
+          PY
+
+      - name: 打包应用（可烧到设备根目录）
+        run: |
+          mkdir -p dist
+          cd src && zip -qr ../dist/app.zip .
+          ls -lh ../dist/app.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ github.sha }}
+          path: dist/app.zip
+          retention-days: 30

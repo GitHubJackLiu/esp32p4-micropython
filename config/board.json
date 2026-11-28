@@ -1,0 +1,25 @@
+{
+  "_comment": "板级配置：烧录脚本与部署脚本的唯一事实来源。换板子只改这个文件。",
+  "board_name": "Waveshare ESP32-P4-WIFI6-Touch-LCD (3.4 inch, 800x800, JD9365)",
+  "chip": "esp32p4",
+  "_chip_rev_comment": "由 referCode/sdkconfig 的 CONFIG_ESP32P4_REV_MIN_1=y 确认 = rev 1.x，必须用 PRE_REV3 系列变体",
+  "chip_rev": "1.x",
+  "micropython": {
+    "_comment": "variant 可选: (空)=无协处理器 / C6_WIFI / C5_WIFI / PRE_REV3 / PRE_REV3_C6_WIFI / PRE_REV3_C5_WIFI",
+    "version": "v1.29.0",
+    "release_date": "20260824",
+    "board_slug": "ESP32_GENERIC_P4",
+    "variant": "PRE_REV3_C6_WIFI",
+    "base_url": "https://micropython.org/resources/firmware"
+  },
+  "flash": {
+    "_comment": "ESP32-P4 的 bootloader 在 0x2000，不是 0x1000。referCode 实测为 32MB。",
+    "size_mb": 32,
+    "offset": "0x2000",
+    "baud": 460800
+  },
+  "serial": {
+    "port": "auto",
+    "baud": 115200
+  }
+}

@@ -1,0 +1,96 @@
+name: build-firmware
+
+# 阶段 B：自编译 MicroPython 定制固件。
+# 手动触发（Actions 页面 Run workflow），产物为 firmware.bin + 附带 .elf/.map。
+#
+# 首次运行大概率要调一次，重点看「编译固件」这一步的报错：
+#   - IDF 版本不匹配  → 改下面的 image tag
+#   - submodules 拉取失败 → 网络/子模块名变更
+#   - 板级定义冲突    → 检查 boards/ 覆盖内容
+on:
+  workflow_dispatch:
+    inputs:
+      mp_ref:
+        description: "MicroPython tag/分支"
+        required: true
+        default: "v1.29.0"
+      board:
+        description: "BOARD"
+        required: true
+        default: "ESP32_GENERIC_P4"
+      variant:
+        description: "BOARD_VARIANT（C6_WIFI / PRE_REV3_C6_WIFI / 留空为默认）"
+        required: false
+        default: "C6_WIFI"
+
+# IDF 镜像 tag 必须与 ports/esp32/lockfiles/dependencies.lock.esp32p4 里的 idf 版本一致。
+# v1.29.0 锁的是 5.5.2。升级 MicroPython 版本后务必回来核对这一行。
+env:
+  IDF_IMAGE: espressif/idf:v5.5.2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.5.2
+      options: --user root
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境自检
+        run: |
+          idf.py --version
+          echo "IDF_PATH=$IDF_PATH"
+          echo "MP_REF=${{ inputs.mp_ref }} BOARD=${{ inputs.board }} VARIANT=${{ inputs.variant }}"
+
+      - name: 拉取 MicroPython
+        run: |
+          git clone --depth 1 --branch "${{ inputs.mp_ref }}" \
+            https://github.com/micropython/micropython.git /tmp/mp
+          cd /tmp/mp
+          git submodule update --init --depth 1 \
+            lib/berkeley-db-1.xx lib/mbedtls lib/micropython-lib lib/tinyusb
+
+      - name: 注入自定义板级定义（可选）
+        run: |
+          if [ -d boards ] && [ -n "$(ls -A boards 2>/dev/null)" ]; then
+            echo "[i] 覆盖 boards/ → ports/esp32/boards/"
+            cp -rv boards/* /tmp/mp/ports/esp32/boards/
+          else
+            echo "[i] 无自定义板级，用 MicroPython 自带 ESP32_GENERIC_P4"
+          fi
+
+      - name: 编译 mpy-cross
+        run: make -C /tmp/mp/mpy-cross -j"$(nproc)"
+
+      - name: 编译固件
+        working-directory: /tmp/mp/ports/esp32
+        run: |
+          # 想额外冻结自研模块时，在此追加：
+          #   FROZEN_MANIFEST=$(pwd)/../../frozen/manifest.py
+          make BOARD="${{ inputs.board }}" \
+               BOARD_VARIANT="${{ inputs.variant }}" \
+               submodules
+          make BOARD="${{ inputs.board }}" \
+               BOARD_VARIANT="${{ inputs.variant }}" \
+               -j"$(nproc)"
+
+      - name: 收集产物
+        run: |
+          V="${{ inputs.variant }}"
+          SUFFIX=""
+          [ -n "$V" ] && SUFFIX="-$V"
+          BUILD_DIR="/tmp/mp/ports/esp32/build-${{ inputs.board }}${SUFFIX}"
+          echo "[i] build dir: $BUILD_DIR"
+          mkdir -p out
+          cp "$BUILD_DIR/firmware.bin"  "out/micropython-${SUFFIX#-}-${{ inputs.mp_ref }}.bin"
+          cp "$BUILD_DIR/firmware.elf"  "out/micropython-${SUFFIX#-}-${{ inputs.mp_ref }}.elf" || true
+          cp "$BUILD_DIR/firmware.map"  "out/micropython-${SUFFIX#-}-${{ inputs.mp_ref }}.map" || true
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ inputs.board }}${{ inputs.variant }}-${{ github.run_number }}
+          path: out/
+          retention-days: 90

@@ -1,0 +1,12 @@
+# 统一换行符：设备侧（MicroPython）与 CI（Ubuntu）都是类 Unix 环境，
+# 避免 Windows 下 git 自动转 CRLF 污染源码
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.bin binary
+*.elf binary
+*.map binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.mp3 binary

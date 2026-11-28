@@ -1,0 +1,40 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 固件产物（体积大，由 CI 产出 / 本地脚本下载）
+firmware/*.bin
+firmware/*.elf
+firmware/*.map
+firmware/*.zip
+firmware/*.app-bin
+
+# 构建产物
+build/
+dist/
+.mpy-cross/
+*.mpy
+
+# 本地私密配置（WiFi 密码等，绝不入库）
+secrets.py
+config/*.local.json
+
+# 编辑器
+.vscode/settings.local.json
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# 参考工程：体积大（含 4~7MB 的字体/图片 C 数组、build 目录、嵌套 .git），不入库
+# 已提取的硬件信息见 docs/HARDWARE.md 与 src/board_config.py
+referCode/
+
+# 临时 dump（读 flash 分区表等）
+.tmp/
+
+# 工具工作目录（AI 协作日志，不入代码库）
+.workbuddy/

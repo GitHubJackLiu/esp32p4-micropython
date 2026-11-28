@@ -1,0 +1,252 @@
+"""ESP32-P4 板级自检入口。
+
+上电后依次验证：
+  1. 芯片与固件信息
+  2. 板级配置完整性
+  3. I2C 总线与挂载器件（GT911 / ES8311 / ES7210 / RTC / 充电 IC）
+  4. 电源键电平
+  5. 进入心跳
+
+设计原则：不硬编码引脚，全部从 board_config.py 读。
+"""
+
+import gc
+import sys
+import time
+
+# 设备上 /lib 需在模块搜索路径里（deploy.py 把 src/lib 同步到 /lib）
+if "/lib" not in sys.path:
+    sys.path.append("/lib")
+
+try:
+    import os
+
+    _uname = os.uname()
+except Exception:
+    _uname = None
+
+try:
+    import machine
+except ImportError:
+    machine = None
+
+try:
+    import board_config as cfg
+except ImportError:
+    cfg = None
+
+
+def rule(ch="=", n=46):
+    print(ch * n)
+
+
+def banner():
+    rule()
+    print(" ESP32-P4 MicroPython 板级自检")
+    if _uname:
+        print(f" machine : {_uname.machine}")
+        print(f" version : {_uname.version}")
+    print(f" impl    : {sys.implementation.name}")
+    if machine:
+        try:
+            print(f" cpu     : {machine.freq() // 1_000_000} MHz")
+        except Exception:
+            pass
+    print(f" free mem: {gc.mem_free() // 1024} KiB")
+    if cfg:
+        print(f" board   : {cfg.BOARD_NAME}")
+    rule()
+    print()
+
+
+def show_config():
+    if not cfg:
+        print("[!] 找不到 board_config.py，跳过配置展示")
+        return
+    d = getattr(cfg, "DISPLAY", {})
+    if d:
+        print(f"[cfg] 屏: {d.get('driver_ic')} {d.get('width')}x{d.get('height')} "
+              f"{d.get('lane_num')}-lane@{d.get('lane_bitrate_mbps')}Mbps "
+              f"DPI {d.get('dpi_clock_mhz')}MHz RST=GPIO{d.get('reset')} BL=GPIO{d.get('backlight')}")
+    t = getattr(cfg, "TOUCH", {})
+    if t:
+        print(f"[cfg] 触摸: {t.get('chip')} addr={t.get('i2c_addr')} RST=GPIO{t.get('reset')}")
+    a = getattr(cfg, "I2S_AUDIO", {})
+    if a:
+        print(f"[cfg] 音频: {a.get('dac')}+{a.get('adc')} MCLK={a.get('mclk')} "
+              f"BCLK={a.get('bclk')} LRCK={a.get('lrck')} PA=GPIO{a.get('pa_enable')}")
+    s = getattr(cfg, "SDCARD", {})
+    if s:
+        print(f"[cfg] TF卡: CLK={s.get('sck')} CMD={s.get('cmd')} D={s.get('data')}")
+    p = getattr(cfg, "POWER", {})
+    if p:
+        print(f"[cfg] 电源: CTRL=GPIO{p.get('ctrl')} KEY=GPIO{p.get('key')}")
+    for label, key in (("RTC", "RTC"), ("充电", "CHARGER")):
+        d = getattr(cfg, key, None)
+        if not d:
+            continue
+        a = d.get("addr")
+        addr = ("0x%02X" % a) if isinstance(a, int) else "?"
+        flag = "已装配" if d.get("installed") else "未装配"
+        print(f"[cfg] {label}: {d.get('chip')} @{addr} {flag}")
+    print()
+
+
+def scan_i2c():
+    if not cfg or not machine:
+        return
+    bus = (getattr(cfg, "I2C_BUS", None) or [None])[0]
+    if not bus:
+        return
+    known = {v: k for k, v in getattr(cfg, "I2C_DEVICES", {}).items()}
+    # GT911 双地址
+    known.setdefault(0x5D, "gt911")
+    known.setdefault(0x14, "gt911")
+
+    print(f"[i] I2C{bus['id']} 扫描 (SCL={bus['scl']}, SDA={bus['sda']}) ...")
+    try:
+        from machine import I2C, Pin
+
+        i2c = I2C(bus["id"], scl=Pin(bus["scl"]), sda=Pin(bus["sda"]), freq=bus.get("freq", 400_000))
+        found = i2c.scan()
+    except Exception as e:
+        print(f"[!] I2C 初始化失败: {e}")
+        print("    高版本固件用 I2C(id, scl=, sda=)，老固件用 I2C(scl=, sda=)；按报错调整")
+        return
+
+    if not found:
+        print("[!] 总线上没扫到任何器件")
+        return
+    for addr in found:
+        name = known.get(addr, "?")
+        print(f"    0x{addr:02X}  {name}")
+    missing = []
+    for name, addr in getattr(cfg, "I2C_DEVICES", {}).items():
+        if addr in found:
+            continue
+        # GT911 两个地址任一命中都算在线
+        if name == "gt911" and (0x14 in found or 0x5D in found):
+            continue
+        missing.append(name)
+    if missing:
+        print("[!] 未响应: %s（可能未上电/地址不同）" % ", ".join(missing))
+    print()
+
+
+def check_power_key():
+    if not cfg or not machine:
+        return
+    p = getattr(cfg, "POWER", None)
+    if not p:
+        return
+    try:
+        from machine import Pin
+
+        key = Pin(p["key"], Pin.IN, Pin.PULL_UP)
+        level = key.value()
+        pressed = (level == 0) if p.get("key_active_low", True) else (level == 1)
+        print(f"[i] 电源键 GPIO{p['key']} 电平={level} {'（按下）' if pressed else '（松开）'}")
+    except Exception as e:
+        print(f"[!] 电源键读取失败: {e}")
+    print()
+
+
+def check_touch():
+    if not cfg or not machine:
+        return
+    tcfg = getattr(cfg, "TOUCH", None)
+    if not tcfg:
+        return
+    bus = (getattr(cfg, "I2C_BUS", None) or [None])[0]
+    if not bus:
+        return
+    try:
+        from machine import I2C, Pin
+
+        import touch
+
+        i2c = I2C(bus["id"], scl=Pin(bus["scl"]), sda=Pin(bus["sda"]),
+                  freq=bus.get("freq", 400_000))
+        tp = touch.create(tcfg, i2c)
+        print(f"[✔] 触摸 {tcfg.get('chip')} 就绪 @ 0x{tp.addr:02X}，可用驱动: {touch.available()}")
+        print(f"    首次读数: {tp.read()}")
+    except Exception as e:
+        print(f"[!] 触摸初始化失败: {e}")
+    print()
+
+
+def _aux_i2c():
+    """按需创建辅助 I2C 总线（30/31），用于 RTC 与充电 IC。"""
+    from machine import I2C, Pin
+
+    b = getattr(cfg, "I2C_BUS_AUX", None) if cfg else None
+    if not b:
+        return None
+    return I2C(b["id"], scl=Pin(b["scl"]), sda=Pin(b["sda"]), freq=b.get("freq", 100_000))
+
+
+def check_rtc():
+    rcfg = getattr(cfg, "RTC", None) if cfg else None
+    if not rcfg:
+        return
+    if not rcfg.get("installed", False):
+        print(f"[–] RTC {rcfg.get('chip')}：驱动已就绪，本板未装配，跳过")
+        print()
+        return
+    try:
+        import rtc
+
+        dev = rtc.create(rcfg, _aux_i2c())
+        t = dev.read()
+        print(f"[✔] RTC {rcfg.get('chip')} @0x{dev.addr:02X}: "
+              f"{t[0]}-{t[1]:02d}-{t[2]:02d} {t[3]:02d}:{t[4]:02d}:{t[5]:02d} 周{t[6]}")
+        print(f"    状态 {dev.diagnose()}  可信={dev.valid()}")
+    except Exception as e:
+        print(f"[!] RTC 初始化失败: {e}")
+    print()
+
+
+def check_charger():
+    ccfg = getattr(cfg, "CHARGER", None) if cfg else None
+    if not ccfg:
+        return
+    if not ccfg.get("installed", False):
+        print(f"[–] 充电 {ccfg.get('chip')}：驱动已就绪，本板未装配，跳过")
+        print()
+        return
+    try:
+        import power
+
+        dev = power.create(ccfg, _aux_i2c())
+        st = dev.status()
+        print(f"[✔] 充电 {ccfg.get('chip')} @0x{dev.addr:02X}: {st['voltage']:.3f}V "
+              f"{st['percent']}%（滤波 {st['percent_avg']}%）"
+              f" 充电={st['charging']} 充满={st['full']}")
+    except Exception as e:
+        print(f"[!] 充电 IC 初始化失败: {e}")
+    print()
+
+
+def heartbeat():
+    tick = 0
+    while True:
+        tick += 1
+        print(f"[hb] {tick:06d}  free={gc.mem_free() // 1024}K")
+        time.sleep(5)
+
+
+def main():
+    banner()
+    show_config()
+    scan_i2c()
+    check_power_key()
+    check_touch()
+    check_rtc()
+    check_charger()
+    print("[i] 自检结束，进入心跳。Ctrl-C 中断进 REPL")
+    rule("-")
+    heartbeat()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,10 @@
+{
+  "recommendations": [
+    "dphans.micropython-ide",
+    "pycom.pymakr",
+    "ms-python.python"
+  ],
+  "unwantedRecommendations": [
+    "paulober.pico-w-go"
+  ]
+}
