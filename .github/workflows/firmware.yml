@@ -38,10 +38,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 初始化 ESP-IDF 环境
+        run: |
+          # GitHub Actions 会覆盖容器 entrypoint，espressif/idf 镜像自带的
+          # entrypoint.sh 不会执行，导致 idf.py 不在 PATH（exit 127）。
+          # 这里手动 source，并把环境变量与 PATH 持久化给后续步骤。
+          export IDF_PATH="${IDF_PATH:-/opt/esp/idf}"
+          . "${IDF_PATH}/export.sh" > /dev/null 2>&1
+          env | grep -E '^(IDF|ESP)_' >> "$GITHUB_ENV" || true
+          echo "$PATH" >> "$GITHUB_PATH"
+
       - name: 环境自检
         run: |
           idf.py --version
           echo "IDF_PATH=$IDF_PATH"
+          echo "python=$(command -v python)"
           echo "MP_REF=${{ inputs.mp_ref }} BOARD=${{ inputs.board }} VARIANT=${{ inputs.variant }}"
 
       - name: 拉取 MicroPython
