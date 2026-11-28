@@ -227,18 +227,14 @@ def check_charger():
     print()
 
 
-def check_display(backlight_pct=60):
-    """屏幕自检：初始化 DSI 面板 → 画自检图样 → 背光渐亮。
-
-    屏幕是最直观的「固件是否活着」指示器，放在自检最前面。
-    dsi_panel 是 C 模块，官方固件里没有，所以必须容错跳过。
-    """
+def _check_display_pattern(backlight_pct=60):
+    """纯 blit 的几何自检图样（固件没编 LVGL 时用）。"""
     try:
         import dsi_panel
     except ImportError:
         print("[–] dsi_panel 未编入本固件，跳过屏幕自检（需自编译固件）")
         print()
-        return
+        return False
 
     try:
         info = dsi_panel.info()
@@ -256,22 +252,71 @@ def check_display(backlight_pct=60):
             time.sleep_ms(40)
         dsi_panel.backlight(backlight_pct)
 
-        print(f"[✔] 屏 {info['width']}x{info['height']} {info['driver']} 已点亮，"
-              f"{info['lanes']}-lane@{info['lane_mbps']}Mbps DPI {info['dpi_mhz']}MHz，"
-              f"背光 {backlight_pct}%")
-        print("    图样: 100px 网格验偏移缩放 | 白框验全幅 | 角块 红左上/绿右上/蓝左下/白右下 | 中带 RGBW")
+        print(f"[✔] 屏 {info['width']}x{info['height']} {info['driver']} 已点亮"
+              f"（无 LVGL，显示几何自检图样），背光 {backlight_pct}%")
+        print("    图样: 100px 网格验偏移缩放 | 白框验全幅 | 角块 红左上/绿右上/蓝左下/白右下")
     except Exception as e:
         print(f"[!] 屏幕初始化失败: {e}")
         print("    常见原因: LDO 供电异常 / DSI 排线松动 / 背光 PWM 通道冲突")
+        print()
+        return False
     print()
+    return True
+
+
+def check_display(backlight_pct=60):
+    """屏幕自检：优先走 LVGL，失败则退回 blit 几何图样。
+
+    屏幕是最直观的「固件是否活着」指示器，放在自检最前面。
+    """
+    try:
+        import display
+
+        info = display.init(backlight=backlight_pct)
+        display.show_text("LVGL READY")
+        print(f"[✔] LVGL {info['width']}x{info['height']} {info['color_format']}"
+              f" 已就绪，绘制缓冲 {info['buf_bytes'] // 1024} KB ({info['buf_lines']} 行)")
+        print(f"    背光 {backlight_pct}%")
+        print()
+        return True
+    except ImportError:
+        pass
+    except Exception as e:
+        print(f"[!] LVGL 初始化失败，退回几何图样: {e}")
+
+    return _check_display_pattern(backlight_pct)
 
 
 def heartbeat():
-    tick = 0
+    """主循环：有 LVGL 就持续泵 timer_handler，让界面保持响应。"""
+    tick = None
+    try:
+        import display
+
+        if display.lvgl_available():
+            tick = display.tick
+    except ImportError:
+        pass
+
+    loops = 0
+    ticks = 0
+    last_print = time.ticks_ms()
     while True:
-        tick += 1
-        print(f"[hb] {tick:06d}  free={gc.mem_free() // 1024}K")
-        time.sleep(5)
+        if tick:
+            tick()
+            time.sleep_ms(8)
+            ticks += 1
+        else:
+            time.sleep_ms(200)
+        loops += 1
+
+        now = time.ticks_ms()
+        if time.ticks_diff(now, last_print) >= 5000:
+            last_print = now
+            msg = f"[hb] tick={ticks:06d} free={gc.mem_free() // 1024}K"
+            if not tick:
+                msg = f"[hb] {loops:06d} free={gc.mem_free() // 1024}K"
+            print(msg)
 
 
 def main():
