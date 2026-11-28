@@ -31,20 +31,11 @@ if(EXISTS ${LVGL_BINDING_DIR}/micropython.cmake)
     #   LV_USE_STDLIB_MALLOC=LV_STDLIB_MICROPYTHON，正好适配本项目）。
     include(${LVGL_BINDING_DIR}/micropython.cmake)
 
-    # 兼容垫片：binding 仍在调用 MicroPython 1.29 已删除的
-    # mp_obj_int_to_bytes_impl，用宏映射到新接口 mp_obj_int_to_bytes。
-    # 详见 compat/lvgl_mp_compat.h。
-    #
-    # 只对生成的 lv_mp.c 生效（LV_MP 由 mkrules_usermod.cmake 定义）。
-    # 不用 target_compile_options(usermod ...) 是因为那会把 py/obj.h 强行
-    # 塞进 LVGL 自身的每个 .c，可能出现宏/类型冲突。
-    if(DEFINED LV_MP AND EXISTS "${LV_MP}")
-        set_source_files_properties("${LV_MP}" PROPERTIES
-            COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/compat/lvgl_mp_compat.h")
-        message(STATUS "cmodules: 已为 ${LV_MP} 注入 lvgl_mp_compat.h")
-    else()
-        message(WARNING "cmodules: LV_MP 未定义，未注入兼容垫片（可能编译失败）")
-    endif()
+    # 关于 MicroPython 1.29 的 API 不兼容（mp_obj_int_to_bytes_impl 被移除）：
+    # 不在 CMake 层修，而是由 CI 在构建前修补 binding 的 gen/gen_mpy.py。
+    # 原因：lv_mp.c 会被编译两次（main 组件一次、项目可执行目标一次），
+    # 而 set_source_files_properties / target_compile_options 都是目录或目标作用域，
+    # 覆盖不全。改生成器模板则两条路径同时生效。
 else()
     message(STATUS "cmodules: 未找到 LVGL 绑定，跳过（只编 dsi_panel）")
 endif()

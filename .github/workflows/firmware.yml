@@ -108,6 +108,36 @@ jobs:
           test "$(git -C lvgl rev-parse HEAD)" = "c033a98afddd65aaafeebea625382a94020fe4a7" \
             || { echo "[x] LVGL 版本与绑定不匹配，中止"; exit 1; }
 
+      - name: 修补 LVGL 绑定与 MicroPython 1.29 的 API 不兼容
+        if: inputs.with_lvgl == 'yes'
+        run: |
+          # binding 生成的 lv_mp.c 里调用 mp_obj_int_to_bytes_impl，
+          # 而 MicroPython 1.29 删除了它，替代品参数顺序完全不同：
+          #   旧: mp_obj_int_to_bytes_impl(self, big_endian, len, buf)
+          #   新: mp_obj_int_to_bytes(self, buf_len, buf, big_endian, is_signed, overflow_check)
+          # 语义对齐：旧实现是「写满 len 字节、二进制补码、不检查溢出」，
+          # 对应 is_signed=true / overflow_check=false。
+          #
+          # 为什么改生成器而不是加 -D 宏或 set_source_files_properties：
+          # lv_mp.c 会被编译两次（main 组件一次 + 项目可执行目标一次），
+          # 后两者的作用域都覆盖不全。改生成器模板一次性解决。
+          cd cmodules/third_party/lv_binding_micropython
+          python3 - <<'PY'
+          import io, sys
+          p = "gen/gen_mpy.py"
+          s = io.open(p, encoding="utf-8").read()
+          old = "mp_obj_int_to_bytes_impl(obj, big_endian, sizeof(val), (byte*)&val);"
+          new = "mp_obj_int_to_bytes(obj, sizeof(val), (byte*)&val, big_endian, true, false);"
+          if new in s:
+              print("[i] gen_mpy.py 已是新接口，跳过")
+          elif old in s:
+              io.open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new))
+              print("[i] gen_mpy.py 已修补 -> mp_obj_int_to_bytes")
+          else:
+              print("[x] gen_mpy.py 里找不到预期字符串，binding 可能已更新，请复查")
+              sys.exit(1)
+          PY
+
       - name: 注入 IDF 组件依赖（供 cmodules 使用）
         run: |
           # MicroPython 的 main 组件 REQUIRES 里没有 esp_lcd / esp_ldo，
