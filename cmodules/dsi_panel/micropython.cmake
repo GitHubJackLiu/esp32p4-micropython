@@ -24,4 +24,13 @@ target_include_directories(usermod_dsi_panel INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/jd9365/include
 )
 
+# esp_lcd_jd9365.c 在创建面板时会打印版本号，用的宏由组件管理器根据
+# idf_component.yml 自动生成。我们是手动拷入源码，没有那套生成文件，
+# 所以这里补上，否则编译报 ESP_LCD_JD9365_VER_* undeclared。
+target_compile_definitions(usermod_dsi_panel INTERFACE
+    ESP_LCD_JD9365_VER_MAJOR=1
+    ESP_LCD_JD9365_VER_MINOR=0
+    ESP_LCD_JD9365_VER_PATCH=0
+)
+
 target_link_libraries(usermod INTERFACE usermod_dsi_panel)

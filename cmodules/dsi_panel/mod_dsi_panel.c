@@ -21,6 +21,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_lcd_mipi_dsi.h"
+#include "esp_lcd_panel_io.h"   // esp_lcd_panel_io_del
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
 #include "freertos/FreeRTOS.h"
