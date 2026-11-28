@@ -89,9 +89,13 @@ jobs:
           F="$MP_DIR/ports/esp32/esp32_common.cmake"
           # 注意：源文件里 list(APPEND IDF_COMPONENTS 后面直接换行，组件名在下一行，
           # 所以模式要按「行首到行尾」匹配，在行尾追加（CMake 允许参数列表跨行）。
-          sed -i 's/^list(APPEND IDF_COMPONENTS$/list(APPEND IDF_COMPONENTS esp_lcd esp_ldo/' "$F"
+          #
+          # 只加 esp_lcd：esp_ldo_regulator.h 由 driver 组件传递提供
+          # （Waveshare BSP 的 CMakeLists 也只 REQUIRES driver + esp_lcd），
+          # 硬写 esp_ldo 会报 Failed to resolve component 'esp_ldo': unknown name。
+          sed -i 's/^list(APPEND IDF_COMPONENTS$/list(APPEND IDF_COMPONENTS esp_lcd/' "$F"
           echo "[i] 注入结果："
-          grep -n "list(APPEND IDF_COMPONENTS" "$F" | head -3
+          grep -n "^list(APPEND IDF_COMPONENTS" "$F" | head -2
 
       - name: 注入自定义板级定义（可选）
         run: |
