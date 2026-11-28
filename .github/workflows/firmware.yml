@@ -87,9 +87,11 @@ jobs:
           # 实测不生效（该变量此时尚未定义，且 register 在别处）。
           # 这里直接改端口脚本，把两个组件加进 REQUIRES 列表。
           F="$MP_DIR/ports/esp32/esp32_common.cmake"
-          sed -i 's/list(APPEND IDF_COMPONENTS app_update/list(APPEND IDF_COMPONENTS esp_lcd esp_ldo app_update/' "$F"
-          echo "[i] 注入后："
-          grep -n "list(APPEND IDF_COMPONENTS" "$F" | head -2
+          # 注意：源文件里 list(APPEND IDF_COMPONENTS 后面直接换行，组件名在下一行，
+          # 所以模式要按「行首到行尾」匹配，在行尾追加（CMake 允许参数列表跨行）。
+          sed -i 's/^list(APPEND IDF_COMPONENTS$/list(APPEND IDF_COMPONENTS esp_lcd esp_ldo/' "$F"
+          echo "[i] 注入结果："
+          grep -n "list(APPEND IDF_COMPONENTS" "$F" | head -3
 
       - name: 注入自定义板级定义（可选）
         run: |
