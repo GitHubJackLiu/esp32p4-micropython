@@ -1,0 +1,14 @@
+# 32 MiB flash（板载 GD 系列），sdkconfig.p4 默认 16 MiB。
+#
+# 覆盖 choice 型符号时必须同时把旧值置 n，否则 kconfig 会认为冲突。
+# 写法参照官方 boards/sdkconfig.flash_2MiB：
+#     CONFIG_ESPTOOLPY_FLASHSIZE_4MB=n
+#     CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=n
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
+
+# 自定义分区表：app 扩到 4 MiB（编入 LVGL 后固件约 2.6 MiB，官方表只有 2032 KiB）。
+# 文件由 CI 从仓库 partitions/ 拷到 micropython/ports/esp32/ 下，
+# 因为 IDF 按 project 目录解析该文件名。
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-32MiB.csv"

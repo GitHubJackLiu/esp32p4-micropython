@@ -1,0 +1,22 @@
+{
+    "deploy": [
+        "../deploy.md"
+    ],
+    "deploy_options": {
+        "flash_offset": "0x2000"
+    },
+    "docs": "",
+    "features": [
+        "BLE",
+        "WiFi"
+    ],
+    "images": [],
+    "mcu": "esp32p4",
+    "product": "Waveshare ESP32-P4-WIFI6-Touch-LCD 3.4in",
+    "thumbnail": "",
+    "url": "https://www.waveshare.com/esp32-p4-wifi6-touch-lcd.htm",
+    "variants": {
+        "PRE_REV3_C6_WIFI": "P4 rev0.x/1.x chip with external C6 WiFi/BLE"
+    },
+    "vendor": "Waveshare"
+}

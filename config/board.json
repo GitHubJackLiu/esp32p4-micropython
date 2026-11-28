@@ -5,16 +5,18 @@
   "_chip_rev_comment": "由 referCode/sdkconfig 的 CONFIG_ESP32P4_REV_MIN_1=y 确认 = rev 1.x，必须用 PRE_REV3 系列变体",
   "chip_rev": "1.x",
   "micropython": {
-    "_comment": "variant 可选: (空)=无协处理器 / C6_WIFI / C5_WIFI / PRE_REV3 / PRE_REV3_C6_WIFI / PRE_REV3_C5_WIFI",
+    "_comment": "board_slug/variant 用于『下载官方预编译固件』。自编译走 .github/workflows/firmware.yml，板名是 mp_board。",
     "version": "v1.29.0",
     "release_date": "20260824",
     "board_slug": "ESP32_GENERIC_P4",
     "variant": "PRE_REV3_C6_WIFI",
+    "mp_board": "ESP32_P4_WS34",
     "base_url": "https://micropython.org/resources/firmware"
   },
   "flash": {
-    "_comment": "ESP32-P4 的 bootloader 在 0x2000，不是 0x1000。referCode 实测为 32MB。",
+    "_comment": "ESP32-P4 的 bootloader 在 0x2000，不是 0x1000。referCode 实测为 32MB。自编译板级已把 app 分区扩到 4MB（partitions-32MiB.csv）。",
     "size_mb": 32,
+    "app_partition_mb": 4,
     "offset": "0x2000",
     "baud": 460800
   },

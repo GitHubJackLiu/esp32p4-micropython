@@ -1,0 +1,18 @@
+﻿# ESP32-P4 / Waveshare ESP32-P4-WIFI6-Touch-LCD 3.4" (32 MiB flash)
+#
+# 为什么需要自定义分区表：
+#   官方 partitions-4MiBplus.csv 给 factory 只有 0x1F0000 (2032 KB)。
+#   编入 LVGL 后固件约 2.6 MB，直接溢出错 0x986A0 (623 KB)。
+#   本板有 32 MB flash，没必要挤在 2 MB 里。
+#
+# 布局：app 给 4 MB；之后的空间由 MicroPython 在运行时自动识别为文件系统
+#       （实测可用约 27.9 MB）。
+#
+# 注意：分区表文件路径由 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME 指定，
+#       IDF 相对 **project 目录**（ports/esp32）解析，所以 CI 会把本文件
+#       从 partitions/ 拷到 micropython/ports/esp32/ 下。
+#
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x6000,
+phy_init,   data, phy,     0xf000,   0x1000,
+factory,    app,  factory, 0x10000,  0x400000,

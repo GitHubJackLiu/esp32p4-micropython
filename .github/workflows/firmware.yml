@@ -21,11 +21,11 @@ on:
         required: true
         default: "v1.29.0"
       board:
-        description: "BOARD"
+        description: "BOARD（ESP32_P4_WS34=自定义板，32MB flash+4MB app；ESP32_GENERIC_P4=官方通用）"
         required: true
-        default: "ESP32_GENERIC_P4"
+        default: "ESP32_P4_WS34"
       variant:
-        description: "BOARD_VARIANT（PRE_REV3_C6_WIFI / C6_WIFI / PRE_REV3 / 留空为默认）"
+        description: "BOARD_VARIANT（自定义板只有 PRE_REV3_C6_WIFI）"
         required: false
         default: "PRE_REV3_C6_WIFI"
       with_lvgl:
@@ -163,6 +163,12 @@ jobs:
             cp -rv boards/* "$MP_DIR/ports/esp32/boards/"
           else
             echo "[i] 无自定义板级，使用 MicroPython 自带的 ESP32_GENERIC_P4"
+          fi
+          # 自定义分区表：IDF 的 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME 按
+          # **project 目录**（ports/esp32）解析，所以必须拷到那里，而不是 boards/。
+          if [ -d partitions ] && [ -n "$(ls -A partitions 2>/dev/null)" ]; then
+            echo "[i] 拷贝自定义分区表 → ports/esp32/"
+            cp -v partitions/*.csv "$MP_DIR/ports/esp32/"
           fi
 
       - name: 编译 mpy-cross
