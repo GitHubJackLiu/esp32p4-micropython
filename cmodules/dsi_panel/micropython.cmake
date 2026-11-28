@@ -1,16 +1,16 @@
 # dsi_panel —— ESP32-P4 MIPI-DSI 面板驱动（MicroPython USER_C_MODULES）
 #
-# 【关键点】MicroPython 的 IDF_COMPONENTS 列表里**没有** esp_lcd / esp_ldo：
-#   ... driver esp_adc esp_app_format ... usb vfs
-# 直接 include <esp_lcd_mipi_dsi.h> 会链接失败。
+# 【关于 esp_lcd / esp_ldo 依赖】
+# MicroPython 的 main 组件 REQUIRES 列表里没有这两个组件：
+#   app_update bootloader_support bt driver esp_adc ... usb vfs
+# 直接 include <esp_lcd_mipi_dsi.h> 会 fatal error: No such file or directory。
 #
-# 可行做法：本文件由 py/usermod.cmake 加载，而它执行时 IDF_COMPONENTS 尚未定义
-# （定义在 esp32_common.cmake 靠后的 list(APPEND IDF_COMPONENTS ...) 里）。
-# 这里先 append，随后的官方 append 会继续追加，最终
-# idf_component_register(REQUIRES ${IDF_COMPONENTS}) 就会带上这两个组件。
-# 若某天 MicroPython 调整了加载顺序导致失效，症状是 esp_lcd_* 符号 undefined。
-
-list(APPEND IDF_COMPONENTS esp_lcd esp_ldo)
+# 曾尝试在这里 list(APPEND IDF_COMPONENTS esp_lcd esp_ldo)，**实测不生效**：
+# 该变量在本文件被 include 时尚未定义，后续 register 拿不到。
+#
+# 现方案：由 CI（.github/workflows/firmware.yml「注入 IDF 组件依赖」步骤）
+# 直接改 ports/esp32/esp32_common.cmake，把两个组件塞进 REQUIRES。
+# 若将来改成自定义 board 方式构建，这段 patch 要一并迁走。
 
 add_library(usermod_dsi_panel INTERFACE)
 

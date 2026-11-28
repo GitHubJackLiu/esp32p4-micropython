@@ -79,6 +79,18 @@ jobs:
           git submodule update --init --depth 1 \
             lib/berkeley-db-1.xx lib/mbedtls lib/micropython-lib lib/tinyusb
 
+      - name: 注入 IDF 组件依赖（供 cmodules 使用）
+        run: |
+          # MicroPython 的 main 组件 REQUIRES 里没有 esp_lcd / esp_ldo，
+          # 导致 cmodules 里 include <esp_lcd_mipi_dsi.h> 报 No such file。
+          # 曾尝试在 usermod 的 cmake 里 list(APPEND IDF_COMPONENTS ...)，
+          # 实测不生效（该变量此时尚未定义，且 register 在别处）。
+          # 这里直接改端口脚本，把两个组件加进 REQUIRES 列表。
+          F="$MP_DIR/ports/esp32/esp32_common.cmake"
+          sed -i 's/list(APPEND IDF_COMPONENTS app_update/list(APPEND IDF_COMPONENTS esp_lcd esp_ldo app_update/' "$F"
+          echo "[i] 注入后："
+          grep -n "list(APPEND IDF_COMPONENTS" "$F" | head -2
+
       - name: 注入自定义板级定义（可选）
         run: |
           if [ -d boards ] && [ -n "$(ls -A boards 2>/dev/null)" ]; then
