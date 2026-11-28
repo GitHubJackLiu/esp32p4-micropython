@@ -52,6 +52,21 @@ MCLK_NEW = """            // {marker}: 本板 MCLK 固定接 GPIO{mclk}，两颗
 
 ANCHOR = "#define DMA_BUF_LEN_IN_I2S_FRAMES (256)"
 
+# 加日志：确证补丁代码真的执行、且参数正确。
+# 字符串必须纯 ASCII —— MicroPython 的 ROM 压缩会扫描 C 源码里的字符串字面量，
+# 出现非 ASCII 字符会导致 "Unable to generate compressed data" 编译失败。
+INC_OLD = '#include "driver/i2s_std.h"'
+INC_NEW = ('#include "driver/i2s_std.h"\n'
+           '#include "esp_log.h"  // %s' % MARKER)
+
+LOG_OLD = "    check_esp_err(i2s_channel_init_std_mode(self->i2s_chan_handle, &std_cfg));"
+LOG_NEW = """    check_esp_err(i2s_channel_init_std_mode(self->i2s_chan_handle, &std_cfg));
+    // {marker}: 运行时确证补丁生效（串口可见）
+    ESP_LOGI("i2s_mclk_patch", "active gpio=%d rate=%d mclk_multiple=512 dir=%s",
+             MICROPY_I2S_MCLK_GPIO, (int)self->rate,
+             mode == MICROPY_PY_MACHINE_I2S_CONSTANT_TX ? "TX" : "RX");""".format(
+    marker=MARKER)
+
 
 def main():
     if len(sys.argv) != 2:
@@ -87,6 +102,16 @@ def main():
                      "#define MICROPY_I2S_MCLK_GPIO (%s)" % (MARKER, mclk_gpio),
             1,
         )
+
+    # --- 日志头文件 ---
+    if src.count(INC_OLD) != 1:
+        sys.exit("[x] 未找到唯一的 i2s_std.h include（找到 %d 处）" % src.count(INC_OLD))
+    src = src.replace(INC_OLD, INC_NEW, 1)
+
+    # --- 初始化后打印实际生效的参数 ---
+    if src.count(LOG_OLD) != 1:
+        sys.exit("[x] 未找到唯一的 init_std_mode 调用（找到 %d 处）" % src.count(LOG_OLD))
+    src = src.replace(LOG_OLD, LOG_NEW, 1)
 
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(src)
