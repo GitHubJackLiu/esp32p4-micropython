@@ -56,11 +56,12 @@ jobs:
 
       - name: 准备 ccache
         run: |
-          # 注意：IDF 5.5 的开关是 **CMake 变量 CCACHE_ENABLE**，
-          # 不是环境变量 IDF_CCACHE_ENABLE（那是旧版才有的，实测设了无效）。
-          # 见 components/../tools/cmake/project.cmake：
-          #     if(CCACHE_ENABLE) ... set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE ccache)
-          # 所以要通过 CMAKE_ARGS 传 -DCCACHE_ENABLE=1，见下面的编译步骤。
+          # 三级尝试后的结论（前两级实测都无效）：
+          #   1) 环境变量 IDF_CCACHE_ENABLE=1  —— 旧版机制，5.5 已无此逻辑
+          #   2) CMake 变量 CCACHE_ENABLE=1    —— project.cmake 里只被 if() 读取，
+          #      从未被定义，分支不成立（连它的 STATUS 提示都没打印）
+          #   3) CMAKE_<LANG>_COMPILER_LAUNCHER —— 标准 CMake 机制，Ninja 下可靠
+          # 所以最终用第 3 种，在编译步骤通过 CMAKE_ARGS 传入。
           if ! command -v ccache >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq ccache
@@ -219,7 +220,9 @@ jobs:
           else
             echo "[i] 无自定义 C 模块"
           fi
-          CMAKE_EXTRA="$CMAKE_EXTRA -DCCACHE_ENABLE=1"
+          CMAKE_EXTRA="$CMAKE_EXTRA -DCMAKE_C_COMPILER_LAUNCHER=ccache"
+          CMAKE_EXTRA="$CMAKE_EXTRA -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          CMAKE_EXTRA="$CMAKE_EXTRA -DCMAKE_ASM_COMPILER_LAUNCHER=ccache"
           echo "[i] CMAKE_ARGS=$CMAKE_EXTRA"
 
           # 想冻结自研 Python 模块时追加 -DMICROPY_FROZEN_MANIFEST=...
