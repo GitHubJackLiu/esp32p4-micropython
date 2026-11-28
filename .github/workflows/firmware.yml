@@ -94,9 +94,19 @@ jobs:
       - name: 编译固件
         working-directory: micropython/ports/esp32
         run: |
-          # 想冻结自研模块时追加：FROZEN_MANIFEST=$(pwd)/../../frozen/manifest.py
-          make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" submodules
-          make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" -j"$(nproc)"
+          # 自研 C 模块（USER_C_MODULES）。没有该目录时留空即可。
+          if [ -f "${{ github.workspace }}/cmodules/dsi_panel/micropython.cmake" ]; then
+            UCM="${{ github.workspace }}/cmodules/dsi_panel"
+            echo "[i] 启用 USER_C_MODULES=$UCM"
+          else
+            UCM=""
+            echo "[i] 无自定义 C 模块"
+          fi
+          # 想冻结自研 Python 模块时追加：FROZEN_MANIFEST=$(pwd)/../../frozen/manifest.py
+          make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" \
+               USER_C_MODULES="$UCM" submodules
+          make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" \
+               USER_C_MODULES="$UCM" -j"$(nproc)"
 
       - name: 收集产物
         run: |
