@@ -30,6 +30,7 @@
 
 #include "esp_lcd_jd9365.h"
 #include "jd9365_init_cmds.h"
+#include "dsi_internal.h"
 
 #define PANEL_W        800
 #define PANEL_H        800
@@ -124,6 +125,9 @@ static esp_err_t bl_set_pct(int pct) {
 }
 
 static void panel_release(void) {
+    // 先拆 LVGL display：它会停掉刷新定时器并释放绘制缓冲，
+    // 之后再删面板句柄，避免 LVGL 侧还持有已失效的 flush 目标。
+    dsi_lvgl_deinit();
     if (s_ctx.panel) {
         esp_lcd_panel_del(s_ctx.panel);
         s_ctx.panel = NULL;
@@ -146,6 +150,10 @@ static void panel_release(void) {
         s_ctx.fillbuf = NULL;
     }
     s_ctx.ready = false;
+}
+
+bool dsi_panel_is_ready(void) {
+    return s_ctx.ready;
 }
 
 // 统一失败处理：打日志 + 释放资源 + 抛 Python 异常
@@ -309,7 +317,8 @@ static uint16_t *get_fillbuf(void) {
 //
 // 表现：单次调用完全正常，但连续快速调用（画网格、LVGL 每帧多次 flush）
 // 就会随机失败。这里改成「失败即等 1ms 重试」，最多 200ms。
-static esp_err_t draw_bitmap_sync(int x0, int y0, int x1, int y1, const void *buf) {
+// 实现见 dsi_internal.h 的声明；LVGL 适配层（lvgl_disp.c）也调用它。
+esp_err_t dsi_draw_bitmap_sync(int x0, int y0, int x1, int y1, const void *buf) {
     esp_err_t err = ESP_OK;
     for (int i = 0; i < 200; i++) {
         err = esp_lcd_panel_draw_bitmap(s_ctx.panel, x0, y0, x1, y1, buf);
@@ -338,7 +347,7 @@ static mp_obj_t dsi_fill(mp_obj_t color_obj) {
         buf[i] = color;
     }
 
-    esp_err_t err = draw_bitmap_sync(0, 0, PANEL_W, PANEL_H, buf);
+    esp_err_t err = dsi_draw_bitmap_sync(0, 0, PANEL_W, PANEL_H, buf);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "[FAIL] draw_bitmap -> 0x%x", (unsigned)err);
         mp_raise_msg_varg(&mp_type_RuntimeError,
@@ -379,7 +388,7 @@ static mp_obj_t dsi_blit(size_t n_args, const mp_obj_t *args) {
                           (int)need, (int)bi.len);
     }
 
-    esp_err_t err = draw_bitmap_sync(x, y, x + w, y + h, bi.buf);
+    esp_err_t err = dsi_draw_bitmap_sync(x, y, x + w, y + h, bi.buf);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "[FAIL] blit draw_bitmap(%d,%d,%d,%d) -> 0x%x", x, y, w, h, (unsigned)err);
         mp_raise_msg_varg(&mp_type_RuntimeError,
@@ -443,6 +452,11 @@ static mp_obj_t dsi_info(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(dsi_info_obj, dsi_info);
 
+#ifdef DSI_PANEL_WITH_LVGL
+// dsi_panel.lvgl_init([buf_lines]) —— 创建 LVGL display 并把 flush 接到本面板
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(dsi_lvgl_init_obj, 0, 1, dsi_lvgl_init);
+#endif
+
 static const mp_rom_map_elem_t dsi_panel_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_dsi_panel) },
     { MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&dsi_init_obj) },
@@ -451,6 +465,9 @@ static const mp_rom_map_elem_t dsi_panel_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_backlight), MP_ROM_PTR(&dsi_backlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&dsi_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_info), MP_ROM_PTR(&dsi_info_obj) },
+#ifdef DSI_PANEL_WITH_LVGL
+    { MP_ROM_QSTR(MP_QSTR_lvgl_init), MP_ROM_PTR(&dsi_lvgl_init_obj) },
+#endif
 };
 static MP_DEFINE_CONST_DICT(dsi_panel_module_globals, dsi_panel_module_globals_table);
 

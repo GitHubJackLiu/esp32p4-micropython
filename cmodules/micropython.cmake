@@ -15,17 +15,26 @@
 # cmodules/third_party/lv_binding_micropython（.gitignore 已排除）。
 # 找不到时自动跳过，保证不装 LVGL 也能编出可用固件。
 #
+# 【顺序要求】
+# 先算出 LVGL 是否存在并设置变量，再 include dsi_panel —— 因为 dsi_panel
+# 的 cmake 要根据这些变量决定是否编译 LVGL 适配层、是否加 lvgl 头文件路径。
+#
 # 注意：include() 会更新 CMAKE_CURRENT_LIST_DIR 为被包含文件的目录，
 # 所以绑定内部的相对路径逻辑不受影响。
-
-include(${CMAKE_CURRENT_LIST_DIR}/dsi_panel/micropython.cmake)
 
 set(LVGL_BINDING_DIR ${CMAKE_CURRENT_LIST_DIR}/third_party/lv_binding_micropython)
 
 if(EXISTS ${LVGL_BINDING_DIR}/micropython.cmake)
-    message(STATUS "cmodules: 载入 LVGL 绑定 ${LVGL_BINDING_DIR}")
+    set(DSI_PANEL_WITH_LVGL 1)
+    message(STATUS "cmodules: 检测到 LVGL 绑定 ${LVGL_BINDING_DIR}")
+else()
+    set(DSI_PANEL_WITH_LVGL 0)
+    message(STATUS "cmodules: 未找到 LVGL 绑定，只编 dsi_panel")
+endif()
 
-    # 想在 binding 之外再加编译选项，可在这里用 -D 传入的 LV_CFLAGS 之外的方式补。
+include(${CMAKE_CURRENT_LIST_DIR}/dsi_panel/micropython.cmake)
+
+if(DSI_PANEL_WITH_LVGL)
     # 默认 LV_CONF_PATH 由 mkrules_usermod.cmake 指向绑定自带的 lv_conf.h
     # （已确认：LV_COLOR_DEPTH=16 / LV_USE_OS=LV_OS_NONE /
     #   LV_USE_STDLIB_MALLOC=LV_STDLIB_MICROPYTHON，正好适配本项目）。
@@ -36,6 +45,4 @@ if(EXISTS ${LVGL_BINDING_DIR}/micropython.cmake)
     # 原因：lv_mp.c 会被编译两次（main 组件一次、项目可执行目标一次），
     # 而 set_source_files_properties / target_compile_options 都是目录或目标作用域，
     # 覆盖不全。改生成器模板则两条路径同时生效。
-else()
-    message(STATUS "cmodules: 未找到 LVGL 绑定，跳过（只编 dsi_panel）")
 endif()

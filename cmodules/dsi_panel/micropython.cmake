@@ -17,12 +17,25 @@ add_library(usermod_dsi_panel INTERFACE)
 target_sources(usermod_dsi_panel INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/mod_dsi_panel.c
     ${CMAKE_CURRENT_LIST_DIR}/jd9365/esp_lcd_jd9365.c
+    ${CMAKE_CURRENT_LIST_DIR}/lvgl_disp.c
 )
 
 target_include_directories(usermod_dsi_panel INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/jd9365/include
 )
+
+# LVGL 适配层：只有绑定存在时才编译真实现（lvgl_disp.c 内部用
+# #ifdef DSI_PANEL_WITH_LVGL 关掉，无条件编译是为了保证
+# dsi_lvgl_deinit() 符号始终存在）。
+# LVGL_BINDING_DIR 与 DSI_PANEL_WITH_LVGL 由上层 cmodules/micropython.cmake 设置。
+if(DSI_PANEL_WITH_LVGL)
+    target_compile_definitions(usermod_dsi_panel INTERFACE DSI_PANEL_WITH_LVGL=1)
+    target_include_directories(usermod_dsi_panel INTERFACE ${LVGL_BINDING_DIR}/lvgl)
+    message(STATUS "dsi_panel: 启用 LVGL 适配层（${LVGL_BINDING_DIR}/lvgl）")
+else()
+    message(STATUS "dsi_panel: 无 LVGL，仅编基础显示功能")
+endif()
 
 # esp_lcd_jd9365.c 在创建面板时会打印版本号，用的宏由组件管理器根据
 # idf_component.yml 自动生成。我们是手动拷入源码，没有那套生成文件，
