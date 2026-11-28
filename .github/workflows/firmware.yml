@@ -56,15 +56,17 @@ jobs:
 
       - name: 准备 ccache
         run: |
-          # ESP-IDF 支持通过 IDF_CCACHE_ENABLE=1 自动把 CC/CXX 包一层 ccache，
-          # 无需改任何编译脚本。ccache 目录另行缓存，跨 run 复用。
+          # 注意：IDF 5.5 的开关是 **CMake 变量 CCACHE_ENABLE**，
+          # 不是环境变量 IDF_CCACHE_ENABLE（那是旧版才有的，实测设了无效）。
+          # 见 components/../tools/cmake/project.cmake：
+          #     if(CCACHE_ENABLE) ... set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE ccache)
+          # 所以要通过 CMAKE_ARGS 传 -DCCACHE_ENABLE=1，见下面的编译步骤。
           if ! command -v ccache >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq ccache
           fi
           ccache --version | head -1
-          ccache --max-size=3G
-          echo "IDF_CCACHE_ENABLE=1" >> "$GITHUB_ENV"
+          ccache --max-size=2G
 
       - name: 缓存 ccache
         uses: actions/cache@v4
@@ -202,20 +204,29 @@ jobs:
           # 只传 cmodules 这一个目录，由 cmodules/micropython.cmake 汇总各模块。
           # 不能传 "a;b"：Makefile 里 -DUSER_C_MODULES=${USER_C_MODULES} 未加引号，
           # 分号会被 shell 当成命令分隔符。
+          #
+          # 关于 CMAKE_ARGS：在 make 命令行上赋值会**覆盖** Makefile 里的
+          #   CMAKE_ARGS = / CMAKE_ARGS += -DUSER_C_MODULES=...
+          # 所以必须自己把 -DUSER_C_MODULES 一并带上（否则 usermod 全部失效）。
+          # 好处是能顺带传 -DCCACHE_ENABLE=1 打开 ccache。
+          CMAKE_EXTRA=""
           if [ -f "${{ github.workspace }}/cmodules/micropython.cmake" ]; then
             UCM="${{ github.workspace }}/cmodules"
+            CMAKE_EXTRA="-DUSER_C_MODULES=$UCM"
             echo "[i] 启用 USER_C_MODULES=$UCM"
             [ -f "$UCM/third_party/lv_binding_micropython/micropython.cmake" ] \
               && echo "[i] LVGL 绑定已就位" || echo "[i] 无 LVGL 绑定"
           else
-            UCM=""
             echo "[i] 无自定义 C 模块"
           fi
-          # 想冻结自研 Python 模块时追加：FROZEN_MANIFEST=$(pwd)/../../frozen/manifest.py
+          CMAKE_EXTRA="$CMAKE_EXTRA -DCCACHE_ENABLE=1"
+          echo "[i] CMAKE_ARGS=$CMAKE_EXTRA"
+
+          # 想冻结自研 Python 模块时追加 -DMICROPY_FROZEN_MANIFEST=...
           make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" \
-               USER_C_MODULES="$UCM" submodules
+               CMAKE_ARGS="$CMAKE_EXTRA" submodules
           make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" \
-               USER_C_MODULES="$UCM" -j"$(nproc)"
+               CMAKE_ARGS="$CMAKE_EXTRA" -j"$(nproc)"
 
       - name: 核对生效的 flash 与芯片修订配置
         run: |
