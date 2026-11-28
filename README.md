@@ -68,18 +68,31 @@ CI 编译时自动带上（`firmware.yml` 里通过 `USER_C_MODULES` 传入）�
 
 ```python
 import dsi_panel
-dsi_panel.info()           # {'width':800,'height':800,'driver':'JD9365','init_cmds':197,...}
-dsi_panel.init()           # LDO3 → DSI bus → DBI io → JD9365 panel → reset → 197 条命令
-dsi_panel.backlight(True)  # 背光（低电平有效）
-dsi_panel.fill(0xF800)     # RGB565 全屏填充
+dsi_panel.info()            # {'width':800,'height':800,'driver':'JD9365','init_cmds':197,'brightness':60,...}
+dsi_panel.init()            # LDO3 → DSI bus → DBI io → JD9365 panel → reset → 197 条命令
+dsi_panel.backlight(60)     # PWM 调光 0..100；backlight(True/False) 也兼容
+dsi_panel.fill(0xF800)      # RGB565 全屏填充（缓冲复用，不再每次 malloc）
+dsi_panel.blit(0, 0, 40, 40, bytes(3200))   # 贴一块 RGB565 到指定区域
+dsi_panel.deinit()
 ```
 
-**两个必须知道的坑：**
+`blit` 接受 `bytes` / `bytearray` / `memoryview`，长度须 ≥ `w*h*2`，小端字节序。
+越界或长度不足会抛 `ValueError`。**LVGL 的 flush 回调就是调它。**
+
+**三个必须知道的坑：**
 
 1. **背光低电平有效** —— BSP 的 LEDC 配了 `flags.output_invert = 1`，
    `duty=0` 时引脚输出高电平（灭）。按「高电平亮」写会得到「初始化成功但全黑」。
 2. **C 代码里的字符串必须纯 ASCII** —— MicroPython 的 ROM text compression
    遇到中文会直接编译失败。注释可以用中文，字符串不行。
+3. **draw_bitmap 是异步的，连续调用必须重试** —— 面板开了 `use_dma2d`，
+   驱动内部用零超时信号量等待上一帧，未完成即返回 `ESP_ERR_INVALID_STATE(0x103)`。
+   已封装 `draw_bitmap_sync()`（等 1ms 重试，上限 200ms）。自己写 C 代码直接调
+   `esp_lcd_panel_draw_bitmap` 会踩这个坑。
+
+**背光 PWM**：LEDC 10bit @5kHz，通道 7 / timer 3。取高位通道是因为
+MicroPython 的 `machine.PWM` 从通道 0 开始分配，这样可避免抢占
+（同时用满 8 路 PWM 才会冲突）。
 
 **依赖注入**：MicroPython 的 `main` 组件 `REQUIRES` 里没有 `esp_lcd`，
 CI 通过 sed 修改 `ports/esp32/esp32_common.cmake` 注入。
