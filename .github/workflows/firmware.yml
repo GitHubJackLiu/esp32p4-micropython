@@ -1,12 +1,18 @@
 name: build-firmware
 
-# 阶段 B：自编译 MicroPython 定制固件。
-# 手动触发（Actions 页面 Run workflow），产物为 firmware.bin + 附带 .elf/.map。
+# 自编译 MicroPython 定制固件。手动触发，产物为 firmware.bin + .elf/.map。
 #
-# 首次运行大概率要调一次，重点看「编译固件」这一步的报错：
-#   - IDF 版本不匹配  → 改下面的 image tag
-#   - submodules 拉取失败 → 网络/子模块名变更
-#   - 板级定义冲突    → 检查 boards/ 覆盖内容
+# 【为什么不用 espressif/idf 容器】
+# 最初用容器 espressif/idf:v5.5.2，在 `make submodules` 阶段稳定失败：
+#   CMake Error: Missing required kconfig option after retry.
+#   WARNING: Kconfig variables used in "if" clauses but not found in any Kconfig file:
+#     ESP_HOSTED_HOST_USB_CDC_ACM_MANIFEST ...
+# 根因是预构建镜像里的组件/Kconfig 加载时序与源码版不一致，esp_hosted 的
+# Kconfig 没被完整加载，kconfiggen 产出残缺 sdkconfig。
+#
+# MicroPython 官方 CI（.github/workflows/ports_esp32.yml）的做法是：
+#   在 runner 上 git clone esp-idf 源码 + ./install.sh，而不是用容器。
+# 本 workflow 复刻该方式，以保证构建行为与官方发布产物一致。
 on:
   workflow_dispatch:
     inputs:
@@ -19,47 +25,57 @@ on:
         required: true
         default: "ESP32_GENERIC_P4"
       variant:
-        description: "BOARD_VARIANT（C6_WIFI / PRE_REV3_C6_WIFI / 留空为默认）"
+        description: "BOARD_VARIANT（PRE_REV3_C6_WIFI / C6_WIFI / PRE_REV3 / 留空为默认）"
         required: false
-        default: "C6_WIFI"
+        default: "PRE_REV3_C6_WIFI"
 
-# IDF 镜像 tag 必须与 ports/esp32/lockfiles/dependencies.lock.esp32p4 里的 idf 版本一致。
-# v1.29.0 锁的是 5.5.2。升级 MicroPython 版本后务必回来核对这一行。
 env:
-  IDF_IMAGE: espressif/idf:v5.5.2
+  # 必须与 ports/esp32/lockfiles/dependencies.lock.esp32p4 中的 idf 版本一致。
+  # v1.29.0 锁的是 5.5.2（官方 CI 的 IDF_NEWEST_VER 也是 v5.5.2）。
+  IDF_VER: "v5.5.2"
+  MP_DIR: "micropython"
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: espressif/idf:v5.5.2
-      options: --user root
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: 初始化 ESP-IDF 环境
+      - name: 读取 Python 版本（缓存 key 需要）
+        id: pyver
+        run: echo "ver=py$(python3 --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存 ESP-IDF 与工具链
+        id: cache-idf
+        uses: actions/cache@v4
+        with:
+          path: |
+            esp-idf
+            ~/.espressif
+            !~/.espressif/dist/
+          key: esp-idf-${{ env.IDF_VER }}-${{ steps.pyver.outputs.ver }}
+
+      - name: 安装 ESP-IDF（缓存未命中时）
+        if: steps.cache-idf.outputs.cache-hit != 'true'
         run: |
-          # GitHub Actions 会覆盖容器 entrypoint，espressif/idf 镜像自带的
-          # entrypoint.sh 不会执行，导致 idf.py 不在 PATH（exit 127）。
-          # 这里手动 source，并把环境变量与 PATH 持久化给后续步骤。
-          export IDF_PATH="${IDF_PATH:-/opt/esp/idf}"
-          . "${IDF_PATH}/export.sh" > /dev/null 2>&1
+          git clone --depth 1 --branch "$IDF_VER" https://github.com/espressif/esp-idf.git
+          git -C esp-idf submodule update --init --recursive --filter=tree:0
+          ./esp-idf/install.sh
+
+      - name: 激活 ESP-IDF 环境
+        run: |
+          source esp-idf/export.sh
           env | grep -E '^(IDF|ESP)_' >> "$GITHUB_ENV" || true
           echo "$PATH" >> "$GITHUB_PATH"
-
-      - name: 环境自检
-        run: |
           idf.py --version
-          echo "IDF_PATH=$IDF_PATH"
-          echo "python=$(command -v python)"
-          echo "MP_REF=${{ inputs.mp_ref }} BOARD=${{ inputs.board }} VARIANT=${{ inputs.variant }}"
+          python3 -m pip install --quiet pyelftools ar || true
 
       - name: 拉取 MicroPython
         run: |
           git clone --depth 1 --branch "${{ inputs.mp_ref }}" \
-            https://github.com/micropython/micropython.git /tmp/mp
-          cd /tmp/mp
+            https://github.com/micropython/micropython.git "$MP_DIR"
+          cd "$MP_DIR"
           git submodule update --init --depth 1 \
             lib/berkeley-db-1.xx lib/mbedtls lib/micropython-lib lib/tinyusb
 
@@ -67,41 +83,37 @@ jobs:
         run: |
           if [ -d boards ] && [ -n "$(ls -A boards 2>/dev/null)" ]; then
             echo "[i] 覆盖 boards/ → ports/esp32/boards/"
-            cp -rv boards/* /tmp/mp/ports/esp32/boards/
+            cp -rv boards/* "$MP_DIR/ports/esp32/boards/"
           else
-            echo "[i] 无自定义板级，用 MicroPython 自带 ESP32_GENERIC_P4"
+            echo "[i] 无自定义板级，使用 MicroPython 自带的 ESP32_GENERIC_P4"
           fi
 
       - name: 编译 mpy-cross
-        run: make -C /tmp/mp/mpy-cross -j"$(nproc)"
+        run: make -C "$MP_DIR/mpy-cross" -j"$(nproc)"
 
       - name: 编译固件
-        working-directory: /tmp/mp/ports/esp32
+        working-directory: micropython/ports/esp32
         run: |
-          # 想额外冻结自研模块时，在此追加：
-          #   FROZEN_MANIFEST=$(pwd)/../../frozen/manifest.py
-          make BOARD="${{ inputs.board }}" \
-               BOARD_VARIANT="${{ inputs.variant }}" \
-               submodules
-          make BOARD="${{ inputs.board }}" \
-               BOARD_VARIANT="${{ inputs.variant }}" \
-               -j"$(nproc)"
+          # 想冻结自研模块时追加：FROZEN_MANIFEST=$(pwd)/../../frozen/manifest.py
+          make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" submodules
+          make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" -j"$(nproc)"
 
       - name: 收集产物
         run: |
           V="${{ inputs.variant }}"
           SUFFIX=""
           [ -n "$V" ] && SUFFIX="-$V"
-          BUILD_DIR="/tmp/mp/ports/esp32/build-${{ inputs.board }}${SUFFIX}"
+          BUILD_DIR="$MP_DIR/ports/esp32/build-${{ inputs.board }}${SUFFIX}"
           echo "[i] build dir: $BUILD_DIR"
           mkdir -p out
-          cp "$BUILD_DIR/firmware.bin"  "out/micropython-${SUFFIX#-}-${{ inputs.mp_ref }}.bin"
-          cp "$BUILD_DIR/firmware.elf"  "out/micropython-${SUFFIX#-}-${{ inputs.mp_ref }}.elf" || true
-          cp "$BUILD_DIR/firmware.map"  "out/micropython-${SUFFIX#-}-${{ inputs.mp_ref }}.map" || true
+          NAME="micropython-${{ inputs.board }}${SUFFIX}-${{ inputs.mp_ref }}"
+          cp "$BUILD_DIR/firmware.bin" "out/${NAME}.bin"
+          cp "$BUILD_DIR/firmware.elf" "out/${NAME}.elf" || true
+          cp "$BUILD_DIR/firmware.map" "out/${NAME}.map" || true
           ls -lh out/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: firmware-${{ inputs.board }}${{ inputs.variant }}-${{ github.run_number }}
+          name: firmware-${{ inputs.board }}-${{ inputs.variant }}-${{ github.run_number }}
           path: out/
           retention-days: 90
