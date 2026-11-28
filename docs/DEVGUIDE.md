@@ -1,0 +1,239 @@
+# ESP32-P4 平台开发指导书
+
+> **状态：编写中**。骨架与已验证部分已就绪，缺口在最后一章列出。
+> 最后更新：2026-11-28
+
+---
+
+## 0. 这个平台是什么
+
+**定位**：为后续项目提供一套已验证的硬件能力层 + 构建/烧录/部署流水线。
+**不包含**任何具体业务逻辑（雨量计算、上报策略、界面业务等）。
+
+**硬件**：Waveshare ESP32-P4-WIFI6-Touch-LCD 3.4"
+
+| 项 | 值 |
+|---|---|
+| SoC | ESP32-P4，**revision v1.0**（必须用 PRE_REV3 系列固件变体） |
+| 无线 | 无射频，靠板载 **ESP32-C6** 经 SDIO 提供 WiFi/BLE（esp-hosted） |
+| Flash | 32 MB（GigaDevice），**QIO @ 80 MHz** |
+| PSRAM | HEX 模式，31.5 MB 可用堆 |
+| 屏 | 3.4" 800×800，**JD9365**，MIPI-DSI 2-lane@1500Mbps，DPI 80MHz |
+| 触摸 | **GT9271**（寄存器兼容 GT911），I2C 0x5D / 0x14 |
+| 音频 | ES8311（DAC）+ ES7210（麦克风 ADC），I2S，功放使能 GPIO53 |
+
+**软件版本锚点**
+
+| 组件 | 版本 | 锁定位置 |
+|---|---|---|
+| MicroPython | v1.29.0 | `firmware.yml` 的 `mp_ref` |
+| ESP-IDF | v5.5.2 | `firmware.yml` 的 `IDF_VER`（MicroPython P4 锁文件要求） |
+| LVGL | **9.3.0** | 绑定子模块提交 `c033a98afddd…` |
+| lv_binding_micropython | `032dda4b7e84…` | `firmware.yml` 拉取步骤 |
+| 分区表 | app 4 MB | `partitions/partitions-32MiB.csv` |
+
+---
+
+## 1. 能力总览
+
+| 能力 | 状态 | 入口 |
+|---|---|---|
+| 屏幕点亮 / 刷图 / 调光 | ✅ 实机 | `dsi_panel`（C 模块） |
+| LVGL 图形界面 | ✅ 实机 | `display.py` |
+| 触摸输入 | ✅ 实机 | `indev.py` + `touch/gt911.py` |
+| 背光 PWM 0–100 | ✅ 实机 | `dsi_panel.backlight(pct)` |
+| WiFi | ✅ 实机（含 HTTP 通） | `net.py` |
+| I2C 总线与器件扫描 | ✅ 实机 | `board_config.py` + `machine.I2C` |
+| 电源键读取 | ✅ 实机 | `board_config.POWER` |
+| RTC BQ32002 | ⚠️ 驱动就绪，硬件未装 | `rtc/` |
+| 充电 IP2369 | ⚠️ 驱动就绪，硬件未装 | `power/` |
+| 音频播放 / 录音 | ❌ 未实现 | 见 §6 |
+| 电源自锁 / 关机 | ❌ 未实现 | 见 §6 |
+
+---
+
+## 2. 新项目接入步骤
+
+1. **复制本仓库**为项目起点（或直接在本仓库开分支）。
+2. **改配置**：
+   - `config/board.json` —— 烧录脚本用（flash 大小、偏移、串口）
+   - `src/board_config.py` —— **引脚与总线的唯一事实来源**，代码里不写死引脚
+3. **建 GitHub 仓库并推送**，手动触发 `build-firmware`（见 §7）。
+4. **烧录**：`python tools/flash.py --flash --port COMx --firmware <产物.bin>`
+5. **部署应用**：`python tools/deploy.py --port COMx`（同步 `src/`）
+6. **写应用**：从 `src/main.py` 开始。自检逻辑不属于应用，正式项目里应该关掉
+   （见 §3 的入口约定）。
+
+---
+
+## 3. 分层架构与入口约定
+
+```
+cmodules/            只放"必须 C"的东西：时序、带宽、DMA
+  dsi_panel/         面板 init 表、flush、背光 PWM
+  micropython.cmake  所有 C 模块的唯一入口（见 §5 的分号坑）
+
+src/lib/             能力层（纯 Python，可热改）
+  display.py         显示统一入口（面板 + LVGL + 可选触摸）
+  indev.py           触摸 → LVGL 输入设备
+  net.py             WiFi（C6 hosted）
+  touch/             触摸驱动 + 型号分发
+  rtc/  power/       RTC / 充电 IC
+  boot_screen.py    几何自检图样（无 LVGL 时的兜底）
+
+src/main.py          应用入口（当前是板级自检，正式项目请改造）
+
+boards/              自定义板级定义（CI 拷进 ports/esp32/boards/）
+partitions/          自定义分区表（CI 拷进 ports/esp32/）
+docs/                架构决策、移植评估、本指导书
+```
+
+**入口约定**：应用从 `src/main.py` 的 `main()` 进入。自检（`banner/show_config/
+scan_i2c/check_*/heartbeat`）只在平台验证阶段需要；正式项目建议保留一个
+`--selftest` 开关或环境标志，默认直接进业务。
+
+**判断标准**：某件事该不该写成 C 模块？
+- 需要 DMA、每帧 MB 级数据、微秒级时序 → C
+- 只是寄存器读写、协议、状态机 → Python
+
+---
+
+## 4. 已验证能力的用法
+
+### 4.1 显示（C 模块 `dsi_panel`）
+
+```python
+import dsi_panel
+dsi_panel.init()             # LDO3 → DSI bus → DBI → JD9365 → reset → 197 条命令
+dsi_panel.backlight(60)      # 0..100；backlight(True/False) 也兼容
+dsi_panel.fill(0xF800)       # RGB565 全屏填充
+dsi_panel.blit(x, y, w, h, buf)   # 贴 RGB565 数据块，buf 长度须 ≥ w*h*2
+dsi_panel.info()             # 尺寸/驱动/缓冲/亮度等
+dsi_panel.deinit()
+```
+
+### 4.2 LVGL（`display.py`）
+
+```python
+import display
+info = display.init(buf_lines=80, backlight=60)   # touch=True 默认自动接触摸
+display.show_text("HELLO")
+label = display.show_touch_test()                 # 计数按钮，验证交互
+display.screen()          # lv.screen_active()，往上加控件
+display.tick()            # 主循环每轮调用（或 display.run()）
+display.brightness(40)
+```
+
+**Python 侧只碰 `display.py`**，不要直接调 `dsi_panel` 或 `lvgl`，
+这样以后换屏/换框架只改一层。
+
+### 4.3 触摸（`indev.py`）
+
+```python
+import indev
+indev.attach_touch()      # 自动按 board_config 建驱动并绑定
+indev.get_touch()         # 取已有实例 —— 上层必须复用它
+indev.stats()             # reads / presses / errors / touch{addr, addr_flips}
+```
+
+> ⚠️ **绝不要重复创建触摸驱动**。GT9271 每次构造都会复位芯片，地址由复位瞬间
+> 的 INT 电平决定（本板 INT 悬空），重复构造会把地址在 `0x5D` / `0x14` 之间改掉。
+
+### 4.4 WiFi（`net.py`）
+
+```python
+import net
+net.available()                       # 固件是否编入 WiFi
+net.scan()                            # 默认先等 2s（必须，见 §5）
+net.connect("SSID", "PASSWORD", timeout=15)
+net.info()                            # {mac, status, connected, ifconfig, rssi}
+net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真通
+```
+
+---
+
+## 5. 踩过的坑（全部实机验证过，务必先读）
+
+| 现象 | 根因 | 对策 |
+|---|---|---|
+| 屏初始化成功但全黑 | **背光是低电平有效**（BSP 用 LEDC `output_invert=1`） | `backlight` 内部已按反相处理，勿按"高电平亮"改 |
+| C 代码编译报 ROM 压缩失败 | 字符串字面量含非 ASCII | **注释可中文，字符串必须纯 ASCII** |
+| 连续 `draw_bitmap` 第 2 次起失败 `0x103` | DPI 驱动开了 `use_dma2d`，每次拷贝前零超时拿信号量 | 已封装 `dsi_draw_bitmap_sync()`（1ms 重试，上限 200ms） |
+| `MP_QSTR_xxx undeclared` | qstr 提取器的预处理**不带** CMake INTERFACE 注入的宏，`#ifdef` 里的 `MP_QSTR_*` 收集不到 | 所有 `MP_QSTR_*` 必须出现在无条件编译的源码里 |
+| LVGL 绑定编译报 `mp_obj_int_to_bytes_impl` 未声明 | MicroPython 1.29 删了该函数，替代品参数顺序不同 | CI 里 patch `gen_mpy.py` 生成模板（`lv_mp.c` 会被编译两次，源文件级属性覆盖不全） |
+| `bytearray * int` 报 TypeError | **MicroPython 不支持**（CPython 支持） | 用 `bytes * int`；host 侧测试发现不了这类差异 |
+| I2C 扫到 `0x5D`，驱动却在 `0x14` 失败 | 触摸驱动被创建两次，第二次复位改了地址 | 用 `indev.get_touch()` 复用 |
+| 运行中触摸抛 `ENODEV` 打断主循环 | 地址漂移 + 异常穿透进 LVGL 的 C 侧 | 驱动层 `_recover()` 重探地址；回调层兜住异常 |
+| `esptool image-info` 报 `Flash mode: DIO` | **正常现象**：IDF 让 esptool 用 DIO 烧 bootloader，bootloader 自己升 quad | 判断 flash 频率看最终 `sdkconfig` 的 `CONFIG_ESPTOOLPY_FLASHFREQ` |
+| 80 MHz flash 配不上 | `FLASHFREQ_80M` 带 `depends on !ESP32P4_REV_MIN_0`，PRE_REV3 变体设了 `REV_MIN_0=y` | `sdkconfig.board` 里抬到 `REV_MIN_1`（本板 rev1.0） |
+| `USER_C_MODULES="a;b"` 构建崩 | Makefile 里 `-DUSER_C_MODULES=${...}` 未加引号，分号被 shell 当命令分隔符 | 只传 `cmodules/` 一个目录，由入口 cmake 汇总 |
+| `active(True)` 后立刻 `scan()` 返回 0 个 AP | hosted 链路尚未建好 | 等 1–2 秒再扫（`net.scan()` 已内置） |
+
+---
+
+## 6. 已知缺口（后续要实现）
+
+### 6.1 电源管理（用户要求写进文档，暂不排期）
+
+当前只做了**读取电源键电平**（`main.check_power_key()`）。真正的电源控制缺失：
+
+| 项 | 引脚 | 说明 |
+|---|---|---|
+| 自锁 | CTRL = **GPIO46** | 拉高保持供电；松开按键后必须尽快拉高，否则整板掉电 |
+| 电源键 | KEY = **GPIO49**，低有效 | 用于长按关机 |
+| 关机 | — | 先 `backlight(0)`、可选保存状态，再拉低 GPIO46 断电 |
+
+参考实现：`referCode/main/main.c` 的 `power_control_init()` /
+`power_enable_self_hold()` / `power_shutdown()`。
+
+> 这部分用 Python 就能做（`machine.Pin`），不需要 C 模块。
+
+### 6.2 音频
+
+| 项 | 说明 |
+|---|---|
+| ES8311 播放 | 按既定形态做 C 模块：只暴露 `init/play/volume/mute`，控制逻辑留 Python。需把 `esp_codec_dev` 编进固件 |
+| ES7210 麦克风 | **原工程也没驱动它**，要照 datasheet 写寄存器，工作量最大 |
+| 音频数据通路 | 待定：预分配 buffer 还是流式喂 |
+
+### 6.3 其他
+
+| 项 | 说明 |
+|---|---|
+| 触摸坐标标定 | 当前点左上角读到 `(227, 88)`，应按线性映射校正到接近 `(0,0)`；`gt911.py` 的 `src_width/src_height` 参数为此刻预留 |
+| 换屏能力 | 把 197 条 init 表从 C 抽到 Python，C 层只提供"发任意 DCS 序列"。**光搬时序换不了屏，init 序列才是关键** |
+| 帧率基线 | 800×800 全屏 1.28 MB，需实测 fps 才能判断要不要双缓冲/局部刷新优化 |
+| 长稳测试 | 关注 `gc.mem_free()` 与 LVGL 内存是否随 flush 重试、indev 轮询而缓慢下降 |
+
+---
+
+## 7. 常用命令速查
+
+```bash
+# 云端编译（Actions → build-firmware → Run workflow）
+#   参数：mp_ref=v1.29.0  board=ESP32_P4_WS34  variant=PRE_REV3_C6_WIFI  with_lvgl=yes
+
+# 本地烧录（产物从 Actions artifact 下载）
+python tools/flash.py --flash --port COM3 --firmware firmware.bin
+
+# 只读芯片信息
+python tools/flash.py --info --port COM3
+
+# 列串口（自动排除虚拟串口）
+python tools/flash.py --list
+
+# 部署应用（同步 src/ 到设备）
+python tools/deploy.py --port COM3             # 同步后复位
+python tools/deploy.py --port COM3 --no-reset  # 不动设备状态
+
+# 进 REPL
+mpremote connect COM3 repl
+```
+
+---
+
+## 8. 需要时再补的内容
+
+- ES8311 / ES7210 寄存器序列与调音参数
+- 各外设的功耗实测（电池供电项目需要）
+- 触摸标定后的系数表

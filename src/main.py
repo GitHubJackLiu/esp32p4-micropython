@@ -311,6 +311,48 @@ def check_display(backlight_pct=60):
     return _check_display_pattern(backlight_pct)
 
 
+def check_wifi():
+    """WiFi 自检（板载 C6，经 esp-hosted 走 SDIO）。
+
+    注意 C6 有独立 NVS，可能存着以前写入的账号并自动连接，
+    所以“是否已联网”和“能否联网”要分开看。
+    """
+    if not cfg or not getattr(cfg, "C6_WIFI_ENABLED", False):
+        print("[–] WiFi 未启用（board_config.C6_WIFI_ENABLED=False），跳过")
+        print()
+        return
+
+    try:
+        import net
+
+        if not net.available():
+            print("[–] 固件未编入 WiFi（需要 C6_WIFI 变体）")
+            print()
+            return
+
+        w = net.wlan()
+        # hosted 链路建链 + C6 侧自动重连都需要时间（实测 1.5s 常常还不够），
+        # 但也不能无限等，否则开机被拖住。这里最多等 4 秒。
+        for _ in range(20):
+            if w.isconnected():
+                break
+            time.sleep_ms(200)
+        info = net.info()
+
+        print(f"[✔] WiFi MAC {info['mac']}  {info['status']}")
+        if info.get("connected"):
+            ip, _mask, gw, _dns = info["ifconfig"]
+            print(f"    已连接 IP={ip} GW={gw} RSSI={info.get('rssi')} dBm")
+            ok, detail = net.check_internet()
+            print(f"    联网自检: {'通过' if ok else '失败'}  {detail}")
+        else:
+            print("    未连上任何 AP。C6 的 NVS 里可能没有账号，"
+                  "需调用 net.connect(ssid, password)")
+    except Exception as e:
+        print(f"[!] WiFi 初始化失败: {e}")
+    print()
+
+
 def heartbeat():
     """主循环：有 LVGL 就持续泵 timer_handler，让界面保持响应。"""
     tick = None
@@ -350,6 +392,7 @@ def main():
     scan_i2c()
     check_power_key()
     check_touch()
+    check_wifi()
     check_rtc()
     check_charger()
     print("[i] 自检结束，进入心跳。Ctrl-C 中断进 REPL")

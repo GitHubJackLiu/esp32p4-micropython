@@ -1,20 +1,29 @@
-# ESP32-P4 MicroPython 项目
+# ESP32-P4 MicroPython 平台
 
-把 `referCode`（雨量计校准器，ESP-IDF/C）**剥离业务、保留硬件驱动**，重写成 MicroPython 应用。
+**定位：这是一个「平台」，为后续项目提供已验证的硬件能力层 + 构建/烧录/部署流水线，
+不包含具体业务逻辑。** 新项目从这里起步，只写业务。
+
+起点是把 `referCode`（雨量计校准器，ESP-IDF/C）剥离业务、保留硬件驱动，重写为 MicroPython。
 开发全部在 Python 环境完成，固件编译走 GitHub Actions 云编译，本地只负责烧录和部署。
 
-板卡：**Waveshare ESP32-P4-WIFI6-Touch-LCD（3.4″ 800×800，JD9365）**，芯片 rev 1.x，32 MB Flash。
+板卡：**Waveshare ESP32-P4-WIFI6-Touch-LCD（3.4″ 800×800，JD9365）**，芯片 rev 1.0，32 MB Flash。
+
+> 📖 **新项目接入请先读 [`docs/DEVGUIDE.md`](docs/DEVGUIDE.md)**（开发指导书，编写中）。
+> 本文档偏记录「为什么这样做」，指导书偏「怎么用」。
 
 ## 现状
 
 | 项 | 状态 |
 |---|---|
 | 主机工具链 | ✅ esptool 5.7.0 + mpremote 1.29.0（项目内 `.venv`） |
-| 本地 ESP-IDF | ⚠️ v5.3.4，**低于 P4 所需的 5.5.2**，故本地不编固件 |
-| 固件 | ✅ `PRE_REV3_C6_WIFI` v1.29.0 已下载校验 |
-| 硬件清单 | ✅ 已从 `referCode` 提取，见 `docs/HARDWARE.md` |
-| 移植评估 | ✅ 见 `docs/PORTING.md`（含 14 项外设可行性分级） |
-| 云编译 | 阶段 A 就绪；阶段 B 待首跑 |
+| 云编译 | ✅ 可产出固件（特殊要求：**不能用 `espressif/idf` 容器**，见下文） |
+| 固件产物 | ✅ 2.65 MB / app 分区 4 MB（剩余 37%），LVGL 9.3.0 已编入 |
+| 自定义板级 | ✅ `ESP32_P4_WS34`：32 MB flash、4 MB app、**QIO 80 MHz** |
+| 显示屏 | ✅ JD9365 800×800 已点亮，四色正确（C 模块 `dsi_panel`） |
+| 触摸 | ✅ GT9271 驱动 + LVGL indev，实机可交互 |
+| LVGL | ✅ 9.3.0，flush 直连 DPI 面板，实机渲染正常 |
+| WiFi | ✅ C6 hosted 链路，DNS + HTTP 实测通 |
+| 硬件清单 / 移植评估 | ✅ `docs/HARDWARE.md` / `docs/PORTING.md` |
 
 ## 快速开始
 
