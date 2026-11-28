@@ -28,6 +28,14 @@ on:
         description: "BOARD_VARIANT（PRE_REV3_C6_WIFI / C6_WIFI / PRE_REV3 / 留空为默认）"
         required: false
         default: "PRE_REV3_C6_WIFI"
+      with_lvgl:
+        description: "是否编入 LVGL 绑定"
+        required: false
+        default: "yes"
+        type: choice
+        options:
+          - "yes"
+          - "no"
 
 env:
   # 必须与 ports/esp32/lockfiles/dependencies.lock.esp32p4 中的 idf 版本一致。
@@ -79,6 +87,27 @@ jobs:
           git submodule update --init --depth 1 \
             lib/berkeley-db-1.xx lib/mbedtls lib/micropython-lib lib/tinyusb
 
+      - name: 拉取 LVGL 绑定
+        if: inputs.with_lvgl == 'yes'
+        run: |
+          # 绑定与 LVGL 必须版本严格配对（绑定按 LVGL 头文件生成 API），
+          # 所以两者都钉死到具体 commit，不跟随 master。
+          #   binding 032dda4b... (2026-09-06)
+          #   lvgl    c033a98a... (绑定 .gitmodules 里指向的版本)
+          LVB=cmodules/third_party/lv_binding_micropython
+          mkdir -p "$LVB"
+          cd "$LVB"
+          git init -q
+          git remote add origin https://github.com/lvgl/lv_binding_micropython.git
+          git fetch -q --depth 1 origin 032dda4b7e8419702a4b9c4c8748a4d85d51be61
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+          echo "[i] binding: $(git rev-parse HEAD)"
+          echo "[i] lvgl   : $(git -C lvgl rev-parse HEAD)"
+          echo "[i] pycparser: $(git -C pycparser rev-parse HEAD)"
+          test "$(git -C lvgl rev-parse HEAD)" = "c033a98afddd65aaafeebea625382a94020fe4a7" \
+            || { echo "[x] LVGL 版本与绑定不匹配，中止"; exit 1; }
+
       - name: 注入 IDF 组件依赖（供 cmodules 使用）
         run: |
           # MicroPython 的 main 组件 REQUIRES 里没有 esp_lcd / esp_ldo，
@@ -112,10 +141,14 @@ jobs:
       - name: 编译固件
         working-directory: micropython/ports/esp32
         run: |
-          # 自研 C 模块（USER_C_MODULES）。没有该目录时留空即可。
-          if [ -f "${{ github.workspace }}/cmodules/dsi_panel/micropython.cmake" ]; then
-            UCM="${{ github.workspace }}/cmodules/dsi_panel"
+          # 只传 cmodules 这一个目录，由 cmodules/micropython.cmake 汇总各模块。
+          # 不能传 "a;b"：Makefile 里 -DUSER_C_MODULES=${USER_C_MODULES} 未加引号，
+          # 分号会被 shell 当成命令分隔符。
+          if [ -f "${{ github.workspace }}/cmodules/micropython.cmake" ]; then
+            UCM="${{ github.workspace }}/cmodules"
             echo "[i] 启用 USER_C_MODULES=$UCM"
+            [ -f "$UCM/third_party/lv_binding_micropython/micropython.cmake" ] \
+              && echo "[i] LVGL 绑定已就位" || echo "[i] 无 LVGL 绑定"
           else
             UCM=""
             echo "[i] 无自定义 C 模块"

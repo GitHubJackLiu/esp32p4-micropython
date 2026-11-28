@@ -38,3 +38,6 @@ referCode/
 
 # 工具工作目录（AI 协作日志，不入代码库）
 .workbuddy/
+
+# C 模块的第三方依赖（CI 构建时克隆，不入库）
+cmodules/third_party/
