@@ -47,7 +47,7 @@ CLK_NEW = """        // {marker}: IDF 默认 mclk_multiple=256，24kHz 下只有
 
 MCLK_OLD = """            .mclk = I2S_GPIO_UNUSED,"""
 
-MCLK_NEW = """            // {marker}: 本板 MCLK 固定接 GPIO{{mclk}}，两颗 codec 共用。
+MCLK_NEW = """            // {marker}: 本板 MCLK 固定接 GPIO{mclk}，两颗 codec 共用。
             .mclk = (gpio_num_t){mclk},"""
 
 ANCHOR = "#define DMA_BUF_LEN_IN_I2S_FRAMES (256)"
@@ -77,7 +77,7 @@ def main():
     # --- 替换 1：时钟配置 ---
     src = src.replace(CLK_OLD, CLK_NEW)
     # --- 替换 2：MCLK 引脚 ---
-    src = src.replace(MCLK_OLD, MCLK_NEW.format(mclk=mclk_gpio))
+    src = src.replace(MCLK_OLD, MCLK_NEW.format(marker=MARKER, mclk=mclk_gpio))
 
     # --- 插入宏定义（便于阅读与后续检索） ---
     if ANCHOR in src:
