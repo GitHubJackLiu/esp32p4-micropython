@@ -94,7 +94,7 @@ static mp_obj_t dsi_init(void) {
     err = esp_ldo_acquire_channel(&ldo_cfg, &s_ctx.ldo);
     if (err != ESP_OK) {
         mp_raise_msg_varg(&mp_type_RuntimeError,
-                          MP_ERROR_TEXT("MIPI PHY 供电失败 (LDO%d): 0x%x"), LDO_CHAN_NO, err);
+                          MP_ERROR_TEXT("MIPI PHY power failed (LDO%d): 0x%x"), LDO_CHAN_NO, err);
     }
 
     // 2) DSI 总线（同时初始化 DSI PHY）
@@ -107,7 +107,7 @@ static mp_obj_t dsi_init(void) {
     err = esp_lcd_new_dsi_bus(&bus_cfg, &s_ctx.bus);
     if (err != ESP_OK) {
         panel_release();
-        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("DSI bus 创建失败: 0x%x"), err);
+        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("DSI bus create failed: 0x%x"), err);
     }
 
     // 3) DBI 通道，用于下发 DCS 命令
@@ -119,7 +119,7 @@ static mp_obj_t dsi_init(void) {
     err = esp_lcd_new_panel_io_dbi(s_ctx.bus, &dbi_cfg, &s_ctx.io);
     if (err != ESP_OK) {
         panel_release();
-        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("DBI IO 创建失败: 0x%x"), err);
+        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("DBI IO create failed: 0x%x"), err);
     }
 
     // 4) DPI 视频模式配置（帧缓冲由驱动按 num_fbs 自行分配）
@@ -162,24 +162,24 @@ static mp_obj_t dsi_init(void) {
     err = esp_lcd_new_panel_jd9365(s_ctx.io, &panel_cfg, &s_ctx.panel);
     if (err != ESP_OK) {
         panel_release();
-        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("JD9365 panel 创建失败: 0x%x"), err);
+        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("JD9365 panel create failed: 0x%x"), err);
     }
 
     err = esp_lcd_panel_reset(s_ctx.panel);
     if (err != ESP_OK) {
         panel_release();
-        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("panel 复位失败: 0x%x"), err);
+        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("panel reset failed: 0x%x"), err);
     }
 
     // 下发 394 条初始化命令
     err = esp_lcd_panel_init(s_ctx.panel);
     if (err != ESP_OK) {
         panel_release();
-        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("panel 初始化失败: 0x%x"), err);
+        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("panel init failed: 0x%x"), err);
     }
 
     s_ctx.ready = true;
-    ESP_LOGI(TAG, "JD9365 %dx%d 初始化完成", PANEL_W, PANEL_H);
+    ESP_LOGI(TAG, "JD9365 %dx%d init done", PANEL_W, PANEL_H);
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(dsi_init_obj, dsi_init);
@@ -187,14 +187,14 @@ static MP_DEFINE_CONST_FUN_OBJ_0(dsi_init_obj, dsi_init);
 // dsi_panel.fill(color)  —— 全屏填充 RGB565 颜色
 static mp_obj_t dsi_fill(mp_obj_t color_obj) {
     if (!s_ctx.ready) {
-        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("请先调用 init()"));
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("call init() first"));
     }
 
     uint16_t color = (uint16_t)mp_obj_get_int(color_obj);
     size_t npx = (size_t)PANEL_W * PANEL_H;
     uint16_t *buf = heap_caps_malloc(npx * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buf == NULL) {
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("PSRAM 分配失败（需要 1.28MB）"));
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("PSRAM alloc failed (need 1.28MB)"));
     }
 
     for (size_t i = 0; i < npx; i++) {
@@ -205,7 +205,7 @@ static mp_obj_t dsi_fill(mp_obj_t color_obj) {
     heap_caps_free(buf);
 
     if (err != ESP_OK) {
-        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("draw_bitmap 失败: 0x%x"), err);
+        mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("draw_bitmap failed: 0x%x"), err);
     }
     // 等一帧刷出去，方便紧接着读背光状态
     vTaskDelay(pdMS_TO_TICKS(30));
