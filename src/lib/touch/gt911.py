@@ -35,9 +35,10 @@ class GT911(Touch):
         self._rst = Pin(rst, Pin.OUT, value=1) if rst is not None else None
         # 最近一次原始读数 (raw_x, raw_y, track_id, points)，调试缩放用
         self.last_raw = None
-        # 总是先复位一次，让芯片进入确定状态（不受上一次固件遗留状态影响）
+        # 实测：不复位时芯片完全不上报触摸（status 恒 0x00），必须先复位。
+        self._cand = self._candidates(addr)
         self._reset()
-        self.addr = self._resolve_addr(addr)
+        self.addr = self._wait_online()
 
     # ---------- 内部 ----------
 
@@ -57,27 +58,25 @@ class GT911(Touch):
 
     def _reset(self):
         if self._rst is None:
-            time.sleep_ms(200)
             return
         self._rst.value(0)
         time.sleep_ms(20)
         self._rst.value(1)
-        # GT9271 复位后需要 ~200ms 才恢复 I2C 响应；等 120ms 会 ENODEV
-        time.sleep_ms(200)
 
-    def _resolve_addr(self, addr):
-        cands = self._candidates(addr)
-        for a in cands:
-            if self._probe(a):
-                return a
-        # 地址由复位时 INT 电平决定，硬复位后再试一轮
-        self._reset()
-        for a in cands:
-            if self._probe(a):
-                return a
+    def _wait_online(self, timeout_ms=3000, step_ms=100):
+        """复位后芯片启动时间不稳定（实测 100ms~200ms 都可能，偶尔更久），
+        这里轮询探测而不是死等固定延时，避免 ENODEV。"""
+        waited = 0
+        while waited < timeout_ms:
+            time.sleep_ms(step_ms)
+            waited += step_ms
+            for a in self._cand:
+                if self._probe(a):
+                    return a
         raise OSError(
-            "GT911 无响应（试过 %s）。依次检查：触摸供电、RST 引脚 GPIO、I2C 上拉、"
-            "以及 INT 悬空时地址应为 0x5D" % [hex(a) for a in cands]
+            "GT9271 复位后 %dms 仍无 I2C 响应（试过 %s）。依次检查："
+            "触摸供电、RST 接线、I2C 上拉、INT 悬空时地址应为 0x5D"
+            % (timeout_ms, [hex(a) for a in self._cand])
         )
 
     # ---------- 公开接口 ----------
@@ -98,9 +97,12 @@ class GT911(Touch):
         # 必须「先读坐标、后清标志」。顺序反过来会读到被清零后的残留值。
         self.i2c.writeto_mem(self.addr, REG_STATUS, b"\x00", addrsize=16)
 
-        rx = buf[1] | (buf[2] << 8)
-        ry = buf[3] | (buf[4] << 8)
-        self.last_raw = (rx, ry, buf[0], n)
+        # 实测这颗 GT9271 的坐标从寄存器首字节开始，**没有 track id 字节**：
+        #   0x8150-51 = X(LE)  0x8152-53 = Y(LE)  0x8154 = size  其余为 0
+        # 按标准 GT911（首字节是 track id）解析会得到 40000+ 的假坐标并被 clamp 到 799。
+        rx = buf[0] | (buf[1] << 8)
+        ry = buf[2] | (buf[3] << 8)
+        self.last_raw = (rx, ry, buf[4], n)
 
         x, y = rx, ry
         if self.src_width != self.width:
