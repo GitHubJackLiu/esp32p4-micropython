@@ -61,6 +61,30 @@ docs/PORTING.md       移植可行性评估与分阶段路线
 - **除屏幕外都能落地**：GPIO/I2C/UART/PWM/SD/ADC 直接可用；GT911/ES8311/ES7210/RTC/充电 IC 用纯 Python 写寄存器驱动。
 - **MIPI-DSI 屏是真风险**：官方 MicroPython 不暴露 `esp_lcd`/DSI，且社区现成方案都针对别的屏（ST7701 800×480、DFRobot 5″）。JD9365 800×800 需要自写 C 模块，详见 `docs/PORTING.md` 阶段 3。
 
+## 显示模块 dsi_panel（C 模块）
+
+`cmodules/dsi_panel/` 是 MicroPython 的 USER_C_MODULES，负责点亮 JD9365。
+CI 编译时自动带上（`firmware.yml` 里通过 `USER_C_MODULES` 传入）。
+
+```python
+import dsi_panel
+dsi_panel.info()           # {'width':800,'height':800,'driver':'JD9365','init_cmds':197,...}
+dsi_panel.init()           # LDO3 → DSI bus → DBI io → JD9365 panel → reset → 197 条命令
+dsi_panel.backlight(True)  # 背光（低电平有效）
+dsi_panel.fill(0xF800)     # RGB565 全屏填充
+```
+
+**两个必须知道的坑：**
+
+1. **背光低电平有效** —— BSP 的 LEDC 配了 `flags.output_invert = 1`，
+   `duty=0` 时引脚输出高电平（灭）。按「高电平亮」写会得到「初始化成功但全黑」。
+2. **C 代码里的字符串必须纯 ASCII** —— MicroPython 的 ROM text compression
+   遇到中文会直接编译失败。注释可以用中文，字符串不行。
+
+**依赖注入**：MicroPython 的 `main` 组件 `REQUIRES` 里没有 `esp_lcd`，
+CI 通过 sed 修改 `ports/esp32/esp32_common.cmake` 注入。
+`esp_ldo_regulator.h` 属于 `esp_hw_support`，无需另加。
+
 ## 云编译
 
 `firmware.yml` 手动触发（Actions → **build-firmware** → Run workflow），产物为
