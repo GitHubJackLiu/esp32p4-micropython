@@ -452,10 +452,24 @@ static mp_obj_t dsi_info(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(dsi_info_obj, dsi_info);
 
-#ifdef DSI_PANEL_WITH_LVGL
-// dsi_panel.lvgl_init([buf_lines]) —— 创建 LVGL display 并把 flush 接到本面板
+// lvgl_init() 的返回 dict。故意放在本文件（无条件编译）而不是 lvgl_disp.c：
+// qstr 提取器预处理时不会带 DSI_PANEL_WITH_LVGL 宏，写在 #ifdef 里的
+// MP_QSTR_xxx 收集不到，会报 MP_QSTR_buf_lines undeclared。
+mp_obj_t dsi_make_lvgl_info_dict(int width, int height, int buf_lines) {
+    mp_obj_t d = mp_obj_new_dict(6);
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_width), MP_ROM_INT(width));
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_height), MP_ROM_INT(height));
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_color_format), MP_ROM_QSTR(MP_QSTR_RGB565));
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_buf_lines), MP_ROM_INT(buf_lines));
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_buf_bytes),
+                      MP_ROM_INT(width * buf_lines * 2));
+    return d;
+}
+
+// dsi_panel.lvgl_init([buf_lines])
+// 实现在 lvgl_disp.c；未编入 LVGL 时是抛异常的桩，但函数必须始终注册，
+// 这样 MP_QSTR_lvgl_init 才会出现在无条件编译的代码里被 qstr 提取器看到。
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(dsi_lvgl_init_obj, 0, 1, dsi_lvgl_init);
-#endif
 
 static const mp_rom_map_elem_t dsi_panel_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_dsi_panel) },
@@ -465,9 +479,7 @@ static const mp_rom_map_elem_t dsi_panel_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_backlight), MP_ROM_PTR(&dsi_backlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&dsi_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_info), MP_ROM_PTR(&dsi_info_obj) },
-#ifdef DSI_PANEL_WITH_LVGL
     { MP_ROM_QSTR(MP_QSTR_lvgl_init), MP_ROM_PTR(&dsi_lvgl_init_obj) },
-#endif
 };
 static MP_DEFINE_CONST_DICT(dsi_panel_module_globals, dsi_panel_module_globals_table);
 

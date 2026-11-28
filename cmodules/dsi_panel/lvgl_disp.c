@@ -5,11 +5,14 @@
 //   * flush 也在 C —— 避免每帧多次跨界调用与内存拷贝
 //   * Python 只负责 lv.init()、建控件、跑 lv.timer_handler()
 //
-// 本文件**总是**参与编译；未编入 LVGL 时整段被 #ifdef 关掉，
-// 只留下 dsi_lvgl_deinit() 的空实现，保证符号始终存在。
+// 本文件**总是**参与编译；未编入 LVGL 时主体被 #ifdef 关掉，只留两个桩实现，
+// 保证 dsi_lvgl_deinit() / dsi_lvgl_init() 符号始终存在。
 // 编译定义 DSI_PANEL_WITH_LVGL 由 cmodules/micropython.cmake 按需添加。
 
 #include "dsi_internal.h"
+
+// py/runtime.h 必须在 #ifdef 之外：未编入 LVGL 时的桩实现也要抛异常。
+#include "py/runtime.h"
 
 #ifdef DSI_PANEL_WITH_LVGL
 
@@ -19,7 +22,6 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "py/runtime.h"
 
 #define TAG "dsi.lvgl"
 
@@ -105,14 +107,7 @@ mp_obj_t dsi_lvgl_init(size_t n_args, const mp_obj_t *args) {
                  LVGL_HOR_RES, LVGL_VER_RES);
     }
 
-    mp_obj_t d = mp_obj_new_dict(6);
-    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_width), MP_ROM_INT(LVGL_HOR_RES));
-    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_height), MP_ROM_INT(LVGL_VER_RES));
-    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_color_format), MP_ROM_QSTR(MP_QSTR_RGB565));
-    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_buf_lines), MP_ROM_INT(s_buf_lines));
-    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_buf_bytes),
-                      MP_ROM_INT(LVGL_HOR_RES * s_buf_lines * 2));
-    return d;
+    return dsi_make_lvgl_info_dict(LVGL_HOR_RES, LVGL_VER_RES, s_buf_lines);
 }
 
 void dsi_lvgl_deinit(void) {
@@ -128,8 +123,21 @@ void dsi_lvgl_deinit(void) {
 }
 
 #else  // !DSI_PANEL_WITH_LVGL
+//
+// 未编入 LVGL 时仍需提供这两个符号：
+//   - dsi_lvgl_deinit() 被 panel_release() 调用
+//   - dsi_lvgl_init()   被模块表注册（注册动作在 mod_dsi_panel.c，无条件编译）
+// 这里不能出现 MP_QSTR_xxx：qstr 提取器预处理时看不到 DSI_PANEL_WITH_LVGL，
+// 收集不到就会报 undeclared。
 
 void dsi_lvgl_deinit(void) {
+}
+
+mp_obj_t dsi_lvgl_init(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    (void)args;
+    mp_raise_msg(&mp_type_RuntimeError,
+                 MP_ERROR_TEXT("firmware was built without LVGL"));
 }
 
 #endif  // DSI_PANEL_WITH_LVGL

@@ -18,9 +18,17 @@ bool dsi_panel_is_ready(void);
 // 释放 LVGL 相关资源。未编入 LVGL 时为空实现（定义在 lvgl_disp.c）。
 void dsi_lvgl_deinit(void);
 
-#ifdef DSI_PANEL_WITH_LVGL
-// 创建 800x800 RGB565 的 LVGL display，并把 flush 接到 DPI 面板。
+// 创建 LVGL display 并把 flush 接到 DPI 面板。
 // 参数：0 或 1 个，绘制缓冲行数（默认 80 行 ≈ 125 KB）。
 // 前置条件：Python 侧必须先调用 lv.init()。
+// 未编入 LVGL 时，lvgl_disp.c 提供一个直接抛异常的桩实现。
 mp_obj_t dsi_lvgl_init(size_t n_args, const mp_obj_t *args);
-#endif
+
+// 构造 lvgl_init() 的返回 dict。
+//
+// 【为什么放在 mod_dsi_panel.c 而不是 lvgl_disp.c】
+// MicroPython 的 qstr 提取器在预处理阶段**不会**带上 DSI_PANEL_WITH_LVGL
+// 这类由 CMake INTERFACE 定义注入的宏，因此写在 #ifdef 内的 MP_QSTR_xxx
+// 不会进入 qstr 池，编译时报 "MP_QSTR_xxx undeclared"。
+// 把这些 MP_QSTR_ 引用放到无条件编译的文件里，提取器才看得到。
+mp_obj_t dsi_make_lvgl_info_dict(int width, int height, int buf_lines);
