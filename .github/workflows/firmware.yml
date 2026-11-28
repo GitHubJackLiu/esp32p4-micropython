@@ -54,6 +54,28 @@ jobs:
         id: pyver
         run: echo "ver=py$(python3 --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
 
+      - name: 准备 ccache
+        run: |
+          # ESP-IDF 支持通过 IDF_CCACHE_ENABLE=1 自动把 CC/CXX 包一层 ccache，
+          # 无需改任何编译脚本。ccache 目录另行缓存，跨 run 复用。
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ccache
+          fi
+          ccache --version | head -1
+          ccache --max-size=3G
+          echo "IDF_CCACHE_ENABLE=1" >> "$GITHUB_ENV"
+
+      - name: 缓存 ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          # key 带 run_id：每次都存一份新缓存
+          # restore-keys 前缀匹配：取最近一份，实现增量命中
+          key: ccache-${{ env.IDF_VER }}-${{ inputs.board }}-${{ inputs.variant }}-${{ inputs.with_lvgl }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.IDF_VER }}-${{ inputs.board }}-${{ inputs.variant }}-${{ inputs.with_lvgl }}-
+
       - name: 缓存 ESP-IDF 与工具链
         id: cache-idf
         uses: actions/cache@v4
@@ -205,6 +227,13 @@ jobs:
             echo "[i] $f"
             grep -E '^CONFIG_(ESPTOOLPY_FLASHFREQ|ESPTOOLPY_FLASHMODE|ESPTOOLPY_FLASHSIZE|ESP32P4_REV_MIN)=' "$f" || true
           done
+
+      - name: ccache 统计
+        if: always()
+        run: |
+          # 看 hit/miss：首次构建应全是 miss（填缓存），
+          # 第二次应出现大量 hit 且耗时明显下降。
+          ccache -s 2>&1 | head -20
 
       - name: 收集产物
         run: |
