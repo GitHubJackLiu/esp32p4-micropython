@@ -109,12 +109,20 @@
 | **1** | 烧 `PRE_REV3_C6_WIFI` 官方固件，验 REPL + GPIO + I2C 扫描 + 电源自锁 | 串口能看到板子，`i2c.scan()` 出 4 个器件 | 低 |
 | **2** | SD 卡 + RS485 UART + ES8311 放音 + GT911 触摸 | 各外设独立 demo 跑通 | 中低 |
 | **3a** | `dsi_panel` 专用版：照搬 BSP 的 JD9365 驱动 + DPI 时序进 C 模块 | ✅ **已完成**（2026-11-28）：init 全流程通过，红/绿/蓝/白四色均正确，RGB 顺序无误 | ~~高~~ 已验证 |
-| **3a+** | 背光 PWM 调光（当前只有 GPIO 通断） | `backlight(0..100)` 可连续调亮度 | 低 |
+| **3a+** | 背光 PWM 调光 | ✅ **已完成**：`backlight(0..100)`，LEDC 10bit@5kHz ch7/timer3 | ~~低~~ 已验证 |
 | **3b** | 抽 init 表到 Python，升级为通用面板描述 | 换 dict 能点亮第二块屏 | 中 |
-| **4** | LVGL 绑定（`USER_C_MODULES`）+ 界面重写 | 交互界面可用 | 中（依赖 3a） |
-| **5** | 32 MB 定制固件 + frozen 模块（阶段 B CI） | 专属 firmware.bin | 中 |
+| **4a** | LVGL 绑定编入固件（`USER_C_MODULES`） | ✅ **已完成**（2026-11-28）：`import lvgl` 可用，版本与绑定钉死 | ~~中~~ 已验证 |
+| **4b** | LVGL display + flush 接 DPI 面板（C 侧） | ✅ **已完成**：`dsi_panel.lvgl_init()`，label 正确渲染 | ~~中~~ 已验证 |
+| **4c** | 界面重写（替代原 `ui-circle`） | 交互界面可用 | 中 |
+| **5a** | 自定义板级 + 32 MB flash + 4 MB app 分区 | ✅ **已完成**：`boards/ESP32_P4_WS34` | ~~中~~ 已验证 |
+| **5b** | frozen 模块（把 `src/lib` 编进固件） | 省 RAM、加快导入 | 中 |
 
 阶段 1–2 不依赖任何 C 代码，可以立刻开始。阶段 3 才是真正烧时间的地方。
+
+**遗留**：Flash 仍是 40 MHz / DIO（`image_info` 实测），原工程跑的是 QIO + 80 MHz。
+`sdkconfig.board` 里已显式写 `FLASHFREQ_40M=n` + `FLASHFREQ_80M=y`，但未生效，
+需进一步查证（可能在 bootloader 侧另有约束）。这项影响 CPU 从 flash 取指的速度，
+做 UI 动画时会有感知。
 
 ---
 

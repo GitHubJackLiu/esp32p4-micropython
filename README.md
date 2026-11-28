@@ -98,6 +98,52 @@ MicroPython 的 `machine.PWM` 从通道 0 开始分配，这样可避免抢占
 CI 通过 sed 修改 `ports/esp32/esp32_common.cmake` 注入。
 `esp_ldo_regulator.h` 属于 `esp_hw_support`，无需另加。
 
+## 显示层 display / LVGL
+
+应用层只碰 `src/lib/display.py`，不直接调 `dsi_panel` 或 `lvgl`：
+
+```python
+import display
+info = display.init(buf_lines=80, backlight=60)   # 面板 + LVGL + display
+display.show_text("LVGL READY")                   # 纯色屏 + 居中文字
+display.tick()                                    # 主循环里每轮调（或 display.run()）
+display.screen()                                  # 当前活动屏幕，往上加控件
+display.brightness(40)                            # 背光 0..100
+```
+
+分工（见 `docs/ADR-001-display-architecture.md`）：
+
+| 层 | 位置 | 说明 |
+|---|---|---|
+| 面板时序 / 197 条 init / flush | `cmodules/dsi_panel`（C） | 带宽 1.28 MB/帧，Python 做不了 |
+| LVGL 核心与渲染 | 编入固件（C） | 版本钉死，不可运行时换 |
+| 界面 / 事件 / 动画 | Python | `display.py` 之上随写随生效 |
+
+### 自定义板级 ESP32_P4_WS34
+
+`boards/ESP32_P4_WS34/` 复用官方 P4 公共配置，只改了三件事：
+
+| 配置 | 值 | 为什么 |
+|---|---|---|
+| `CONFIG_ESPTOOLPY_FLASHSIZE_32MB` | 32 MB | 板载 32 MB，官方通用板按 16 MB |
+| `partitions-32MiB.csv` | app **4 MB** | 编入 LVGL 后固件 2.65 MB，官方表只给 2032 KB 会溢出 |
+| Flash 模式/频率 | QIO / 80 MHz（**待生效**） | 原工程实测值；当前仍报 40 MHz DIO |
+
+分区表文件放在仓库 `partitions/`，由 CI 拷到 `ports/esp32/`——因为 IDF 按
+**project 目录**解析 `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME`，不是 `boards/`。
+
+### LVGL 的三个坑
+
+1. **绑定与 LVGL 必须钉死配对** —— 绑定按 LVGL 头文件生成 API。
+   CI 里校验 LVGL commit 与绑定 `.gitmodules` 一致，不匹配直接中止。
+2. **`mp_obj_int_to_bytes_impl` 在 MicroPython 1.29 被删** —— 绑定仍在调用。
+   替代品是参数顺序不同的 `mp_obj_int_to_bytes`。修在 `gen/gen_mpy.py` 生成器层，
+   因为 `lv_mp.c` 会被编译两次（main 组件 + 项目可执行目标），
+   源文件级属性覆盖不全。
+3. **qstr 提取器看不到 `#ifdef` 里的 `MP_QSTR_*`** —— 那一遍预处理不带
+   CMake INTERFACE 注入的宏，于是 `MP_QSTR_lvgl_init` 之类报 undeclared。
+   所有 `MP_QSTR_*` 必须出现在无条件编译的源码里。
+
 ## 云编译
 
 `firmware.yml` 手动触发（Actions → **build-firmware** → Run workflow），产物为
