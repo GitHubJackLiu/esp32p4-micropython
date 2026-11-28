@@ -163,6 +163,18 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: 给 machine_i2s.c 打 MCLK 补丁
+        run: |
+          # MicroPython 的 I2S 把 MCLK 硬编码为 I2S_GPIO_UNUSED，
+          # 且 mclk_multiple 固定 256（24kHz → 6.144MHz）。
+          # 本板 ES8311 与 ES7210 共用 GPIO13 上的 MCLK，
+          # 且 ES7210 的 24kHz 系数表只接受 12.288MHz（= 512×24000）。
+          # 补丁只改 C 层两处，不动 Python 侧接口。
+          python3 "${{ github.workspace }}/patches/fix_i2s_mclk.py" \
+            "$MP_DIR/ports/esp32/machine_i2s.c"
+          echo "--- 补丁结果 ---"
+          grep -n "MICROPY_I2S_MCLK_PATCH" "$MP_DIR/ports/esp32/machine_i2s.c" | head -4
+
       - name: 注入 IDF 组件依赖（供 cmodules 使用）
         run: |
           # MicroPython 的 main 组件 REQUIRES 里没有 esp_lcd / esp_ldo，
