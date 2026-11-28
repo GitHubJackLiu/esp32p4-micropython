@@ -38,7 +38,7 @@
 
 | # | 外设 | 引脚 / 参数 | 原实现 (ESP-IDF) | MicroPython 方案 | 评级 | 工作量 |
 |---|---|---|---|---|---|---|
-| 1 | **MIPI-DSI 屏** JD9365 | 2-lane@1500Mbps，DPI 80MHz，RGB565，RST=27，BL=26，LDO3=2500mV | `esp_lcd_new_panel_jd9365` | 官方固件无 DSI；需 `lcd_bus.DSIBus` 或自写 C 模块 | 🔴 | **高（1–2 周）** |
+| 1 | **MIPI-DSI 屏** JD9365 | 2-lane@1500Mbps，DPI 80MHz，RGB565，RST=27，BL=26，LDO3=2500mV | `esp_lcd_new_panel_jd9365` | ✅ 已用 `dsi_panel` C 模块打通，四色正确 | 🟢 | 已完成 |
 | 2 | 触摸 GT911 | I2C 0x5D/0x14，RST=23，INT=NC（只能轮询） | `esp_lcd_touch_gt911` | 纯 Python I2C 驱动（读 0x814E 状态+坐标） | 🟡 | 中低 |
 | 3 | 背光调光 | GPIO26 PWM | LEDC | `machine.PWM` | 🟢 | 极低 |
 | 4 | 音频输出 ES8311 | I2S: MCLK13/BCLK12/LRCK10/DOUT9，PA=53 | `esp_codec_dev` | `machine.I2S` + ES8311 寄存器驱动（I2C 0x18） | 🟡 | 中 |
@@ -108,7 +108,8 @@
 |---|---|---|---|
 | **1** | 烧 `PRE_REV3_C6_WIFI` 官方固件，验 REPL + GPIO + I2C 扫描 + 电源自锁 | 串口能看到板子，`i2c.scan()` 出 4 个器件 | 低 |
 | **2** | SD 卡 + RS485 UART + ES8311 放音 + GT911 触摸 | 各外设独立 demo 跑通 | 中低 |
-| **3a** | `dsi_panel` 专用版：照搬 BSP 的 JD9365 驱动 + DPI 时序进 C 模块 | ✅ **已完成**，屏已点亮全红 | ~~高~~ 已验证 |
+| **3a** | `dsi_panel` 专用版：照搬 BSP 的 JD9365 驱动 + DPI 时序进 C 模块 | ✅ **已完成**（2026-11-28）：init 全流程通过，红/绿/蓝/白四色均正确，RGB 顺序无误 | ~~高~~ 已验证 |
+| **3a+** | 背光 PWM 调光（当前只有 GPIO 通断） | `backlight(0..100)` 可连续调亮度 | 低 |
 | **3b** | 抽 init 表到 Python，升级为通用面板描述 | 换 dict 能点亮第二块屏 | 中 |
 | **4** | LVGL 绑定（`USER_C_MODULES`）+ 界面重写 | 交互界面可用 | 中（依赖 3a） |
 | **5** | 32 MB 定制固件 + frozen 模块（阶段 B CI） | 专属 firmware.bin | 中 |
