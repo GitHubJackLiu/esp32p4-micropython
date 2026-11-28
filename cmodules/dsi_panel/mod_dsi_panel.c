@@ -178,6 +178,13 @@ static mp_obj_t dsi_init(void) {
     ESP_LOGI(TAG, "     init_cmds=%d, fb_count=%d, rst=GPIO%d, bl=GPIO%d(active-low)",
              (int)CMD_COUNT, FB_COUNT, PIN_LCD_RST, PIN_LCD_BL);
 
+    // 关掉 IDF DPI 驱动的这条日志：
+    //   E lcd.dsi: dpi_panel_draw_bitmap(547): previous draw operation is not finished
+    // 它对应 draw_bitmap 返回 ESP_ERR_INVALID_STATE，是我们**主动重试**的情形
+    // （见 dsi_draw_bitmap_sync）。每行约 60 字符，115200 波特下占 5ms，
+    // UI 连续刷新时这段 UART 输出会明显拖慢帧率，故按 tag 静音。
+    esp_log_level_set("lcd.dsi", ESP_LOG_NONE);
+
     // 步骤 1：背光 PWM，duty 给满（= 灭），避免上电白屏
     ESP_LOGI(TAG, "[1/6] backlight PWM GPIO%d (LEDC ch%d, 10bit@5kHz) -> 0%%", PIN_LCD_BL,
              BL_LEDC_CHAN);

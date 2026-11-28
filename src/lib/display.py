@@ -14,6 +14,7 @@ _state = {
     "panel": None,     # dsi_panel 模块
     "lv": None,        # lvgl 模块
     "info": None,      # lvgl_init() 返回的 dict
+    "indev": None,     # 触摸输入设备（未接则 None）
     "ready": False,
 }
 
@@ -46,10 +47,14 @@ def panel_available():
     return True
 
 
-def init(buf_lines=80, backlight=60):
+def init(buf_lines=80, backlight=60, touch=True):
     """初始化面板与 LVGL，返回 info dict。重复调用是安全的。
 
     buf_lines：LVGL 绘制缓冲行数，默认 80 行（800x80x2 = 125 KB）。
+    touch：
+        True      —— 自动按 board_config 创建并接入触摸（推荐）
+        触摸对象  —— 复用已创建的驱动实例（避免重复复位导致地址跳变）
+        False/None—— 不接输入设备
     固件未编 LVGL 时抛 RuntimeError。
     """
     if _state["ready"]:
@@ -70,6 +75,16 @@ def init(buf_lines=80, backlight=60):
     # 未编 LVGL 时这一行会抛 RuntimeError，由调用方决定怎么降级
     _state["info"] = dsi_panel.lvgl_init(buf_lines)
     _state["ready"] = True
+
+    if touch:
+        try:
+            import indev
+
+            _state["indev"] = indev.attach_touch(None if touch is True else touch)
+        except Exception as e:
+            _state["indev"] = None
+            print(f"[!] 触摸接入 LVGL 失败（界面可用，但无法交互）: {e}")
+
     return _state["info"]
 
 
@@ -136,3 +151,54 @@ def show_text(text, bg=0x001020, fg=0x00FF88, frames=20):
     for _ in range(frames):
         lv.timer_handler()
     return lab
+
+
+def touch_attached():
+    return _state["indev"] is not None
+
+
+def show_touch_test(title="TOUCH TEST"):
+    """可点击的验证界面：标题 + 计数标签 + 大按钮。
+
+    点一下按钮计数 +1，用于确认「触摸 → LVGL indev → 事件回调」整条链路。
+    返回 dict，其中 counter 是计数容器（counter["n"] 可读）。
+    """
+    lv = _state["lv"]
+    if lv is None:
+        import lvgl as lv
+
+        _state["lv"] = lv
+
+    scr = lv.screen_active()
+    scr.set_style_bg_color(lv.color_hex(0x001020), 0)
+
+    t = lv.label(scr)
+    t.set_text(title)
+    t.set_style_text_color(lv.color_hex(0xFFFFFF), 0)
+    t.align(lv.ALIGN.TOP_MID, 0, 70)
+
+    cnt = lv.label(scr)
+    cnt.set_text("taps: 0")
+    cnt.set_style_text_color(lv.color_hex(0x00FF88), 0)
+    cnt.center()
+
+    btn = lv.button(scr)
+    btn.set_size(260, 96)
+    btn.align(lv.ALIGN.BOTTOM_MID, 0, -110)
+
+    bl = lv.label(btn)
+    bl.set_text("TAP ME")
+    bl.center()
+
+    counter = {"n": 0}
+
+    def _on_click(e):
+        counter["n"] += 1
+        cnt.set_text("taps: %d" % counter["n"])
+
+    btn.add_event_cb(_on_click, lv.EVENT.CLICKED, None)
+
+    for _ in range(20):
+        lv.timer_handler()
+
+    return {"counter": counter, "button": btn, "label": cnt}

@@ -37,6 +37,11 @@ class GT911(Touch):
         self.last_raw = None
         # 实测：不复位时芯片完全不上报触摸（status 恒 0x00），必须先复位。
         self._cand = self._candidates(addr)
+        # 运行期自恢复：这颗芯片 INT 悬空，地址可能在上电/复位后于 0x5D 与 0x14
+        # 之间变化；运行中若地址漂移，read() 会一直 ENODEV。这里记录状态以便重定位。
+        self._errors = 0
+        self._flips = 0
+        self._next_probe = 0
         self._reset()
         self.addr = self._wait_online()
 
@@ -79,10 +84,40 @@ class GT911(Touch):
             % (timeout_ms, [hex(a) for a in self._cand])
         )
 
+    def _recover(self):
+        """I2C 无响应时尝试重新定位地址。
+
+        这颗 GT9271 的 INT 是 NC（悬空），地址在上电/复位瞬间由 INT 电平决定。
+        实测不同次上电可能在 0x5D 与 0x14 之间变化（某次开机日志就是 0x14）。
+        运行中若芯片被复位、地址跟着变，固定地址就会一直 ENODEV。
+        这里节流重探候选地址，命中就切换。
+        """
+        self._errors += 1
+        now = time.ticks_ms()
+        if time.ticks_diff(now, self._next_probe) < 0:
+            return
+        # 每 500ms 最多重探一次，避免 I2C 访问过密
+        self._next_probe = time.ticks_add(now, 500)
+        for a in self._cand:
+            if a != self.addr and self._probe(a):
+                self.addr = a
+                self._flips += 1
+                return
+
+    def diagnose(self):
+        """运行期统计，排障用。"""
+        return {"addr": self.addr, "errors": self._errors, "addr_flips": self._flips}
+
     # ---------- 公开接口 ----------
 
     def read(self):
-        st = self.i2c.readfrom_mem(self.addr, REG_STATUS, 1, addrsize=16)[0]
+        try:
+            st = self.i2c.readfrom_mem(self.addr, REG_STATUS, 1, addrsize=16)[0]
+        except OSError:
+            # 触摸是轮询调用的，单次失败不应该把异常抛给调用方（会把主循环打断）
+            self._recover()
+            return None
+
         if not (st & 0x80):
             return None
 
@@ -90,12 +125,19 @@ class GT911(Touch):
         # 对齐官方 esp_lcd_touch_gt911：0 点或 >5 点都是无效状态，清标志后丢弃。
         # 不这么判会把残留寄存器当成真实触摸，读出满屏 (799,799)。
         if n == 0 or n > 5:
-            self.i2c.writeto_mem(self.addr, REG_STATUS, b"\x00", addrsize=16)
+            try:
+                self.i2c.writeto_mem(self.addr, REG_STATUS, b"\x00", addrsize=16)
+            except OSError:
+                self._recover()
             return None
 
-        buf = self.i2c.readfrom_mem(self.addr, REG_POINT0, 8, addrsize=16)
-        # 必须「先读坐标、后清标志」。顺序反过来会读到被清零后的残留值。
-        self.i2c.writeto_mem(self.addr, REG_STATUS, b"\x00", addrsize=16)
+        try:
+            buf = self.i2c.readfrom_mem(self.addr, REG_POINT0, 8, addrsize=16)
+            # 必须「先读坐标、后清标志」。顺序反过来会读到被清零后的残留值。
+            self.i2c.writeto_mem(self.addr, REG_STATUS, b"\x00", addrsize=16)
+        except OSError:
+            self._recover()
+            return None
 
         # 实测这颗 GT9271 的坐标从寄存器首字节开始，**没有 track id 字节**：
         #   0x8150-51 = X(LE)  0x8152-53 = Y(LE)  0x8154 = size  其余为 0

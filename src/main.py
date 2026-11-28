@@ -157,19 +157,38 @@ def check_touch():
     tcfg = getattr(cfg, "TOUCH", None)
     if not tcfg:
         return
-    bus = (getattr(cfg, "I2C_BUS", None) or [None])[0]
-    if not bus:
-        return
     try:
-        from machine import I2C, Pin
+        # 优先复用 display/indev 已经建好的实例。
+        # GT9271 每次构造都会复位芯片，地址由复位瞬间 INT 电平决定（本板 INT 悬空），
+        # 重复构造会把地址在 0x5D / 0x14 之间改掉，导致先建的实例全部读写失败。
+        tp = None
+        try:
+            import indev
 
-        import touch
+            tp = indev.get_touch()
+        except ImportError:
+            pass
 
-        i2c = I2C(bus["id"], scl=Pin(bus["scl"]), sda=Pin(bus["sda"]),
-                  freq=bus.get("freq", 400_000))
-        tp = touch.create(tcfg, i2c)
-        print(f"[✔] 触摸 {tcfg.get('chip')} 就绪 @ 0x{tp.addr:02X}，可用驱动: {touch.available()}")
-        print(f"    首次读数: {tp.read()}")
+        if tp is None:
+            from machine import I2C, Pin
+
+            import touch
+
+            bus = (getattr(cfg, "I2C_BUS", None) or [None])[0]
+            if not bus:
+                return
+            i2c = I2C(bus["id"], scl=Pin(bus["scl"]), sda=Pin(bus["sda"]),
+                      freq=bus.get("freq", 400_000))
+            tp = touch.create(tcfg, i2c)
+            reused = False
+        else:
+            reused = True
+
+        print(f"[✔] 触摸 {tcfg.get('chip')} 就绪 @ 0x{tp.addr:02X}"
+              f"{'（复用 display 已建实例）' if reused else ''}")
+        print(f"    当前读数: {tp.read()}")
+        if hasattr(tp, "diagnose"):
+            print(f"    诊断: {tp.diagnose()}")
     except Exception as e:
         print(f"[!] 触摸初始化失败: {e}")
     print()
@@ -272,8 +291,13 @@ def check_display(backlight_pct=60):
     try:
         import display
 
-        info = display.init(backlight=backlight_pct)
-        display.show_text("LVGL READY")
+        info = display.init(backlight=backlight_pct, touch=True)
+        if display.touch_attached():
+            display.show_touch_test("TOUCH TEST")
+            print("[✔] 触摸已接入 LVGL indev，屏幕上有个按钮可以点")
+        else:
+            display.show_text("LVGL READY")
+            print("[–] 触摸未接入，界面不可交互")
         print(f"[✔] LVGL {info['width']}x{info['height']} {info['color_format']}"
               f" 已就绪，绘制缓冲 {info['buf_bytes'] // 1024} KB ({info['buf_lines']} 行)")
         print(f"    背光 {backlight_pct}%")

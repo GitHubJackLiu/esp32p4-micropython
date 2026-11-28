@@ -1,3 +1,21 @@
+# 芯片最低修订：本板实测 revision v1.0（esptool 读出 "Chip is ESP32-P4 (revision v1.0)"）。
+#
+# 为什么必须抬到 REV_MIN_1：
+#   上游 PRE_REV3 变体为了让固件能在 0.x 芯片上跑，设了 CONFIG_ESP32P4_REV_MIN_0=y。
+#   而 IDF 5.5 的 components/spi_flash/esp32p4/Kconfig.flash_freq 里：
+#       default ESPTOOLPY_FLASHFREQ_40M if ESP32P4_REV_MIN_0
+#       config  ESPTOOLPY_FLASHFREQ_80M  ... depends on !ESP32P4_REV_MIN_0
+#   也就是 0.x 被硬性限制在 40 MHz，80 MHz 选项根本不可见。
+#
+#   把最低修订抬到 1.0 后 80 MHz 立即可用，且仍覆盖本板（1.0）。
+#   这与原工程 referCode/sdkconfig 完全一致：
+#       CONFIG_ESP32P4_REV_MIN_1=y
+#       CONFIG_ESPTOOLPY_FLASHFREQ="80m"
+#
+# 代价：固件不再支持 0.x 芯片。本板已实测为 1.0，无影响。
+CONFIG_ESP32P4_REV_MIN_0=n
+CONFIG_ESP32P4_REV_MIN_1=y
+
 # 32 MiB flash（板载 GD 系列），sdkconfig.p4 默认 16 MiB。
 #
 # 覆盖 choice 型符号时必须同时把旧值置 n，否则 kconfig 会认为冲突。

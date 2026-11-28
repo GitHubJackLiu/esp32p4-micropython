@@ -195,6 +195,17 @@ jobs:
           make BOARD="${{ inputs.board }}" BOARD_VARIANT="${{ inputs.variant }}" \
                USER_C_MODULES="$UCM" -j"$(nproc)"
 
+      - name: 核对生效的 flash 与芯片修订配置
+        run: |
+          # image_info 报的 Flash mode 恒为 "dio"，因为 IDF 设计上就是让 esptool
+          # 用 DIO 烧 bootloader，再由 bootloader 自己升级到 QIO —— 那个字段
+          # 不能用来判断 QIO 是否生效。所以直接看最终 sdkconfig。
+          for f in "$MP_DIR"/ports/esp32/build-*/sdkconfig; do
+            [ -f "$f" ] || continue
+            echo "[i] $f"
+            grep -E '^CONFIG_(ESPTOOLPY_FLASHFREQ|ESPTOOLPY_FLASHMODE|ESPTOOLPY_FLASHSIZE|ESP32P4_REV_MIN)=' "$f" || true
+          done
+
       - name: 收集产物
         run: |
           V="${{ inputs.variant }}"
