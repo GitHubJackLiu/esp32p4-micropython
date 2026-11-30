@@ -185,17 +185,14 @@ jobs:
           # 版本钉死 2.4.7（与小鱼参考的小智固件一致，且确认支持 P4 rev1）。
           # 只用其中的纯 AEC API（esp_aec.h），不需要 model 分区与唤醒词模型。
           #
-          # 【重要】本项目（micropython/ports/esp32）本身没有 idf_component.yml，
-          # 写入后组件管理器会把整个项目当作一个组件处理，可能引起
-          # REQUIRES 变化。若这步出问题，回退方案是把 esp-sr 手动 clone
-          # 到 components/ 并在 main 组件 REQUIRES 里加 esp-sr。
-          PROJECT="$MP_DIR/ports/esp32"
-          cat > "$PROJECT/idf_component.yml" <<'YAML'
-          dependencies:
-            espressif/esp-sr: "==2.4.7"
-          YAML
-          echo "[i] 已写入 $PROJECT/idf_component.yml:"
-          cat "$PROJECT/idf_component.yml"
+          # 【位置很关键】MicroPython 的组件清单在 ports/esp32/main/idf_component.yml，
+          # 不是项目根。曾写到项目根，组件管理器完全忽略（编译报
+          # Failed to resolve component 'espressif__esp-sr' unknown name）。
+          MANIFEST="$MP_DIR/ports/esp32/main/idf_component.yml"
+          # dependencies: 下面追加一条，保留原有缩进（2 空格）
+          sed -i '/^dependencies:/a\  espressif/esp-sr: "==2.4.7"' "$MANIFEST"
+          echo "[i] 已更新 $MANIFEST:"
+          head -5 "$MANIFEST"
 
       - name: 注入 IDF 组件依赖（供 cmodules 使用）
         run: |
