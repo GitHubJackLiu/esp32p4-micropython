@@ -261,6 +261,36 @@ duplex.deinit()
 4slot×16bit TDM 物理等价，BCLK 两边自然一致。TX 的 `write()` 把传入的
 16bit PCM 左移 16 位转成 32bit，ES8311 Philips 取高 16 位还原样本。
 
+### 4.8 AEC 回声消除（`aec` C 模块 + esp-sr 2.4.7）
+
+**不需要 model 分区、不需要唤醒词。** esp-sr 提供独立的纯 AEC API
+（`esp_aec.h`），只用它就够。
+
+```python
+import aec
+h = aec.create(mode=aec.FD_LOW_COST, nlp=aec.NLP_VERYAGGR, filter=4)
+frame = h.chunksize()                    # 512 samples @16kHz
+out = h.process(mic_bytes, ref_bytes)    # 消回声后的 int16 PCM
+h.destroy()
+```
+
+- mic = MIC1（真实麦，拾到喇叭回声），ref = MIC3（AEC 回采，接 ES8311 OUT）
+- AEC 固定 **16kHz**，双工 I2S 的 24kHz 数据要先降采样
+- 实机结果：mic peak 6721 / ref 3862 / **out 1182**（压到 17.6%）
+
+一键验证：`import aectest; aectest.run(10)`
+
+**构建依赖**（CI 已配好）：
+- `ports/esp32/main/idf_component.yml` 加 `espressif/esp-sr: "==2.4.7"`
+- `esp32_common.cmake` 的 REQUIRES 加 `espressif__esp-sr`
+- 板级 sdkconfig 设 `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`（rev1.0 选对预编译库）
+- 组件管理器自动拉 esp-dl / dl_fft / cjson；无 model 分区只打警告，不影响纯 AEC
+
+**测试脚本关键点**：
+- `duplex.write()` 是阻塞的，tone 用 10ms（100ms 会占满循环，录音只采到 2.7%）
+- MicroPython `array` 不支持 `del arr[:n]`，用切片重组
+- 重采样用整数抽取（3 取 2），浮点插值太慢
+
 ---
 
 ## 5. 踩过的坑（全部实机验证过，务必先读）
@@ -290,6 +320,9 @@ duplex.deinit()
 | 双工 `readinto()` 永久阻塞 | master 模式下 TDM 的 `bclk_div` 不生效，RX BCLK 与 std TX 冲突 | TX/RX 都改 std 32bit stereo（64bit/frame 等价 4slot TDM） |
 | C 模块报 `unknown type name 'STATIC'` | `STATIC` 是 MicroPython 内部宏，USER_C_MODULES 构建环境没定义 | 自研模块一律用 `static`（照 dsi_panel） |
 | `i2s_channel_del` 报未定义 | IDF 5.x 的 API 名是 `i2s_del_channel` | std/tdm 两种 mode 都用 `i2s_del_channel` |
+| esp-sr 组件报 `unknown name` | 组件清单写在项目根被忽略，实际在 `ports/esp32/main/idf_component.yml` | 在该文件的 `dependencies:` 下追加 `espressif/esp-sr: "==2.4.7"` |
+| 自定义对象类型报 `no member named 'locals_dict'` | MicroPython 1.29 改用 slot 索引布局 | 用 `MP_DEFINE_CONST_OBJ_TYPE(...)` 宏，不要手写结构体 |
+| 自研 C 模块报 `unknown type name 'STATIC'` | `STATIC` 是 MP 内部宏，USER_C_MODULES 环境没定义 | 一律用 `static` |
 
 ---
 
@@ -318,7 +351,8 @@ duplex.deinit()
 | ES7210 录音 | ✅ 已完成 | 对齐小智四麦 TDM 配置，32bit stereo 收 TDM，四路拆分实机通过（见 §4.6） |
 | 音频数据通路 | 播放已定 | `tone()` 一次性生成 bytes 喂 `i2s.write()`；长音频的流式喂法待定 |
 | **全双工 I2S** | ✅ 已完成（C 模块） | `audio_duplex`：同一 channel 建 tx(std)+rx(tdm4) 双 handle，绕开 `machine.I2S` 单例。见 §4.7 |
-| AEC 算法（esp-sr AFE） | ❌ 未实现 | 双工链路已通；AFE 算法另说，Python 层跑不动 |
+| AEC 回声消除（esp-sr 纯 AEC） | ✅ 实机（回声压到 17.6%） | `aec` C 模块（见 §4.8）；不需要 model 分区 / 唤醒词 |
+| 唤醒词 / 完整 AFE | 不做 | 用户明确只要 AEC |
 
 ### 6.3 其他
 
@@ -346,7 +380,8 @@ duplex.deinit()
 | # | 任务 | 状态 | 验收标准 | 备注 |
 |---|---|---|---|---|
 | 4 | ES7210 录音驱动 | ✅ 本次完成 | 四路 TDM 拆分实机通过，`audiorec.run()` 可复验 | 对齐小智配置；与播放**分时**用（同 id 单例） |
-| 5 | AEC 全双工链路 | 阻塞 | 同时播放+录音，MIC3 回采与播放信号对齐 | 需改 C 模块给 `machine.I2S` 加双工；AFE 算法走 esp-sr |
+| 5 | AEC 回声消除 | ✅ 本次完成 | echo 压制到 17.6%，`aectest.run()` 可复验 | `audio_duplex` + `aec` 两模块；见 §4.7/§4.8 |
+| 5b | 唤醒词 / 完整 AFE | 不做 | — | 用户只要 AEC |
 | 6 | 触摸坐标标定 | 未开始 | 点左上角读数接近 (0,0)，右下角接近 (800,800) | 当前左上读到 (227,88)；`gt911.py` 已留 `src_width/src_height` 参数 |
 | 7 | 音频播放并入自检 | 可选 | `main.py` 加 `check_audio()`，开机自检可听 250ms 正弦 | 现在自检流程**不含音频**，靠 `import audioloop` 单独测 |
 
