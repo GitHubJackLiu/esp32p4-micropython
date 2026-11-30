@@ -133,15 +133,19 @@ jobs:
           test "$(git -C lvgl rev-parse HEAD)" = "c033a98afddd65aaafeebea625382a94020fe4a7" \
             || { echo "[x] LVGL 版本与绑定不匹配，中止"; exit 1; }
 
-      - name: 修补 LVGL 绑定与 MicroPython 1.29 的 API 不兼容
+      - name: 修补 LVGL 绑定（MP 1.29 API + 日志回调格式串）
         if: inputs.with_lvgl == 'yes'
         run: |
-          # binding 生成的 lv_mp.c 里调用 mp_obj_int_to_bytes_impl，
+          # 修补 1: binding 生成的 lv_mp.c 里调用 mp_obj_int_to_bytes_impl，
           # 而 MicroPython 1.29 删除了它，替代品参数顺序完全不同：
           #   旧: mp_obj_int_to_bytes_impl(self, big_endian, len, buf)
           #   新: mp_obj_int_to_bytes(self, buf_len, buf, big_endian, is_signed, overflow_check)
           # 语义对齐：旧实现是「写满 len 字节、二进制补码、不检查溢出」，
           # 对应 is_signed=true / overflow_check=false。
+          #
+          # 修补 2: mp_lv_log_cb 把日志正文当 printf 格式串传给 mp_printf。
+          # LVGL 日志含 "%" 时（坐标/指针等）会按格式符解析 -> 乱码或崩。
+          # 改成 "%s\n" 输出原始字符串。
           #
           # 为什么改生成器而不是加 -D 宏或 set_source_files_properties：
           # lv_mp.c 会被编译两次（main 组件一次 + 项目可执行目标一次），
@@ -151,16 +155,30 @@ jobs:
           import io, sys
           p = "gen/gen_mpy.py"
           s = io.open(p, encoding="utf-8").read()
+
           old = "mp_obj_int_to_bytes_impl(obj, big_endian, sizeof(val), (byte*)&val);"
           new = "mp_obj_int_to_bytes(obj, sizeof(val), (byte*)&val, big_endian, true, false);"
           if new in s:
-              print("[i] gen_mpy.py 已是新接口，跳过")
+              print("[i] gen_mpy.py int_to_bytes 已是新接口，跳过")
           elif old in s:
-              io.open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new))
+              s = s.replace(old, new)
               print("[i] gen_mpy.py 已修补 -> mp_obj_int_to_bytes")
           else:
-              print("[x] gen_mpy.py 里找不到预期字符串，binding 可能已更新，请复查")
+              print("[x] gen_mpy.py 里找不到 int_to_bytes 预期字符串，binding 可能已更新，请复查")
               sys.exit(1)
+
+          old2 = 'mp_printf(&mp_plat_print, buf);'
+          new2 = 'mp_printf(&mp_plat_print, "%s\\n", buf);'
+          if new2 in s:
+              print("[i] gen_mpy.py 日志回调已是安全格式串，跳过")
+          elif old2 in s:
+              s = s.replace(old2, new2)
+              print("[i] gen_mpy.py 已修补 -> mp_lv_log_cb 安全格式串")
+          else:
+              print("[x] gen_mpy.py 里找不到日志回调预期字符串，请复查")
+              sys.exit(1)
+
+          io.open(p, "w", encoding="utf-8", newline="\n").write(s)
           PY
 
       - name: 开启 LVGL 压缩字体解码
@@ -176,6 +194,28 @@ jobs:
           grep -n '^#define LV_USE_FONT_COMPRESSED' "$F"
           grep -q '^#define LV_USE_FONT_COMPRESSED 1$' "$F" \
             || { echo "[x] 开启压缩字体失败，中止"; exit 1; }
+
+      - name: 开启 LVGL 系统监控与日志
+        if: inputs.with_lvgl == 'yes'
+        run: |
+          # SYSMON 提供 FPS/CPU 屏上监控，是 PERF_MONITOR 的前置开关。
+          # CI 这份 lv_conf.h 里 PERF_MONITOR 本来就是 1，只被 SYSMON=0 挡住，
+          # 所以只需打开 SYSMON，监控即生效。
+          # LOG 默认由 MICROPY_LV_USE_LOG 控制，CI 不传该宏 -> 走 else 分支取 0；
+          # 这里直接改 else 分支为 1，避免依赖 CMAKE_ARGS 的宏传递。
+          # 二者都是纯 C 开关，不改类型系统、不改渲染路径。
+          # 日志回调的格式串 bug 已在上一步修补 gen_mpy.py 解决。
+          F="cmodules/third_party/lv_binding_micropython/lv_conf.h"
+          sed -i 's/^#define LV_USE_SYSMON   0$/#define LV_USE_SYSMON   1/' "$F"
+          sed -i 's/^    #define LV_USE_LOG 0$/    #define LV_USE_LOG 1/' "$F"
+          echo "[i] 生效配置："
+          grep -n -E '^#define LV_USE_SYSMON|^    #define LV_USE_(PERF_MONITOR|LOG)' "$F"
+          grep -q '^#define LV_USE_SYSMON   1$' "$F" \
+            || { echo "[x] 开启 SYSMON 失败，中止"; exit 1; }
+          grep -q '^    #define LV_USE_PERF_MONITOR 1$' "$F" \
+            || { echo "[x] PERF_MONITOR 前置配置异常，中止"; exit 1; }
+          grep -q '^    #define LV_USE_LOG 1$' "$F" \
+            || { echo "[x] 开启 LOG 失败，中止"; exit 1; }
 
       - name: 给 machine_i2s.c 打 MCLK 补丁
         run: |
