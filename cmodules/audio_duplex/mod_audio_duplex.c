@@ -48,9 +48,9 @@ typedef struct _audio_duplex_obj_t {
     bool inited;
 } audio_duplex_obj_t;
 
-STATIC audio_duplex_obj_t audio_duplex_obj;
+static audio_duplex_obj_t audio_duplex_obj;
 
-STATIC audio_duplex_obj_t *audio_duplex_get(void) {
+static audio_duplex_obj_t *audio_duplex_get(void) {
     audio_duplex_obj_t *self = &audio_duplex_obj;
     if (!self->inited) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("call init() first"));
@@ -59,7 +59,7 @@ STATIC audio_duplex_obj_t *audio_duplex_get(void) {
 }
 
 // 把 IDF 错误码转成可诊断的 RuntimeError（带 esp_err 名字）
-STATIC void audio_duplex_check(esp_err_t err, const char *what) {
+static void audio_duplex_check(esp_err_t err, const char *what) {
     if (err != ESP_OK) {
         mp_raise_msg_varg(&mp_type_RuntimeError,
             MP_ERROR_TEXT("%s failed: 0x%x"), what, (unsigned int)err);
@@ -67,7 +67,7 @@ STATIC void audio_duplex_check(esp_err_t err, const char *what) {
 }
 
 // 两种 mode 初始化的 channel 都用 i2s_channel_del 删除（IDF 5.x 统一入口）
-STATIC void audio_duplex_del_channels(audio_duplex_obj_t *self) {
+static void audio_duplex_del_channels(audio_duplex_obj_t *self) {
     if (self->tx_handle) {
         i2s_del_channel(self->tx_handle);
         self->tx_handle = NULL;
@@ -79,7 +79,7 @@ STATIC void audio_duplex_del_channels(audio_duplex_obj_t *self) {
 }
 
 // audio_duplex.init(rate, mclk_gpio, bclk_gpio, ws_gpio, dout_gpio, din_gpio, mclk_multiple)
-STATIC mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+static mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum {
         ARG_rate,
         ARG_mclk,
@@ -89,7 +89,7 @@ STATIC mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_ma
         ARG_din,
         ARG_mclk_multiple,
     };
-    STATIC const mp_arg_t allowed_args[] = {
+    static const mp_arg_t allowed_args[] = {
         { MP_QSTR_rate,           MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = AUD_DEFAULT_RATE} },
         { MP_QSTR_mclk_gpio,      MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = AUD_DEFAULT_MCLK_GPIO} },
         { MP_QSTR_bclk_gpio,      MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = AUD_DEFAULT_BCLK_GPIO} },
@@ -202,10 +202,10 @@ STATIC mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_ma
              rate, multiple, dout, din);
     return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_KW(audio_duplex_init_obj, 0, audio_duplex_init);
+static MP_DEFINE_CONST_FUN_OBJ_KW(audio_duplex_init_obj, 0, audio_duplex_init);
 
 // audio_duplex.write(buf) -> bytes written
-STATIC mp_obj_t audio_duplex_write(mp_obj_t buf_in) {
+static mp_obj_t audio_duplex_write(mp_obj_t buf_in) {
     audio_duplex_obj_t *self = audio_duplex_get();
     mp_buffer_info_t bufinfo;
     mp_get_buffer_raise(buf_in, &bufinfo, MP_BUFFER_READ);
@@ -216,10 +216,10 @@ STATIC mp_obj_t audio_duplex_write(mp_obj_t buf_in) {
     audio_duplex_check(err, "i2s_channel_write");
     return MP_OBJ_NEW_SMALL_INT(written);
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_1(audio_duplex_write_obj, audio_duplex_write);
+static MP_DEFINE_CONST_FUN_OBJ_1(audio_duplex_write_obj, audio_duplex_write);
 
 // audio_duplex.readinto(buf) -> bytes read
-STATIC mp_obj_t audio_duplex_readinto(mp_obj_t buf_in) {
+static mp_obj_t audio_duplex_readinto(mp_obj_t buf_in) {
     audio_duplex_obj_t *self = audio_duplex_get();
     mp_buffer_info_t bufinfo;
     mp_get_buffer_raise(buf_in, &bufinfo, MP_BUFFER_WRITE);
@@ -230,10 +230,10 @@ STATIC mp_obj_t audio_duplex_readinto(mp_obj_t buf_in) {
     audio_duplex_check(err, "i2s_channel_read");
     return MP_OBJ_NEW_SMALL_INT(got);
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_1(audio_duplex_readinto_obj, audio_duplex_readinto);
+static MP_DEFINE_CONST_FUN_OBJ_1(audio_duplex_readinto_obj, audio_duplex_readinto);
 
 // audio_duplex.deinit()
-STATIC mp_obj_t audio_duplex_deinit(void) {
+static mp_obj_t audio_duplex_deinit(void) {
     audio_duplex_obj_t *self = &audio_duplex_obj;
     if (!self->inited) {
         return mp_const_none;
@@ -248,10 +248,10 @@ STATIC mp_obj_t audio_duplex_deinit(void) {
     self->inited = false;
     return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_0(audio_duplex_deinit_obj, audio_duplex_deinit);
+static MP_DEFINE_CONST_FUN_OBJ_0(audio_duplex_deinit_obj, audio_duplex_deinit);
 
 // audio_duplex.info() -> dict
-STATIC mp_obj_t audio_duplex_info(void) {
+static mp_obj_t audio_duplex_info(void) {
     mp_obj_t d = mp_obj_new_dict(4);
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_ready),
         mp_obj_new_bool(audio_duplex_obj.inited));
@@ -260,9 +260,9 @@ STATIC mp_obj_t audio_duplex_info(void) {
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_bits), MP_OBJ_NEW_SMALL_INT(AUD_BITS));
     return d;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_0(audio_duplex_info_obj, audio_duplex_info);
+static MP_DEFINE_CONST_FUN_OBJ_0(audio_duplex_info_obj, audio_duplex_info);
 
-STATIC const mp_rom_map_elem_t audio_duplex_globals_table[] = {
+static const mp_rom_map_elem_t audio_duplex_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),        MP_ROM_QSTR(MP_QSTR_audio_duplex) },
     { MP_ROM_QSTR(MP_QSTR_init),            MP_ROM_PTR(&audio_duplex_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_write),           MP_ROM_PTR(&audio_duplex_write_obj) },
@@ -270,7 +270,7 @@ STATIC const mp_rom_map_elem_t audio_duplex_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_deinit),          MP_ROM_PTR(&audio_duplex_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_info),            MP_ROM_PTR(&audio_duplex_info_obj) },
 };
-STATIC MP_DEFINE_CONST_DICT(audio_duplex_globals, audio_duplex_globals_table);
+static MP_DEFINE_CONST_DICT(audio_duplex_globals, audio_duplex_globals_table);
 
 const mp_obj_module_t audio_duplex_module = {
     .base = { &mp_type_module },
