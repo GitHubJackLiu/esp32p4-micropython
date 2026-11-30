@@ -3,6 +3,10 @@
 > 这份文档给**写应用的人**用：能力怎么调、参数怎么配、哪里会炸。
 > 固件编译 / 板级移植 / 架构决策看 `README.md`、`docs/AI_HANDOFF.md`、`docs/PORTING.md`。
 > 平台已实机验证，最后更新 2026-11-30。
+>
+> **怎么读**：先看 §0 对齐硬件与软件版本、§1.3 确认能力边界；
+> 动手卡住了直接翻 §9 踩坑总表；怀疑"卡顿"先看 §2.5 与 §2.6。
+> 文中所有数字都是本板实测值，不是估算，换板子要重测。
 
 ---
 
@@ -146,6 +150,10 @@ dsi_panel.lvgl_init(buf_lines)         # display.init() 内部调
 **结论**：瓶颈是 flush 带宽（80 行 × 10 块同步刷），不是渲染。整屏重画 ≤37 fps，
 局部刷新能到 200 fps。动画、列表滚动都按"只重绘变化区域"设计。
 
+**应用层实际能跑到多少**：上面是裸刷新的上限。带完整 UI 的正式应用
+（`stability`：仪表盘 + HUD + 波形 + 控件）默认配置下 26–27 fps，
+把刷新定时器压到 16 ms 后 **47–50 fps**，详见 §2.6。
+
 ### 2.5 卡顿排查：四个隐性阻塞（实测数字）
 
 界面"隔一会儿顿一下"，九成不是渲染慢，是**主循环里混进了同步阻塞**。
@@ -163,10 +171,45 @@ dsi_panel.lvgl_init(buf_lines)         # display.init() 内部调
 指针 + 中心数字）**32.19 ms**，去掉指针 **11.47 ms**。而缩短指针**没用**
 （92%→35% 只降 1.7 ms，因为合并后都是同一片矩形）。
 
-**注意**：`lv.refr_now()` 手动刷新只适合做对照基准，主循环里别每帧调，
-会绕开 LVGL 的 33 ms 刷新定时器，反而更慢（实测 20→15 fps）。
+**注意**：`lv.refr_now()` 手动刷新只适合做对照基准，主循环里别每帧调
+（会绕开刷新定时器、把节拍打乱，实测 20→15 fps）。**想提帧率要改定时器本身，
+见 §2.6，不是靠手动刷。**
 
-### 2.6 换屏 / 改分辨率（移植）
+### 2.6 刷新定时器与帧率天花板
+
+LVGL 的刷新定时器周期由 `LV_DEF_REFR_PERIOD` 决定，默认 **33 ms**——这是**帧率的硬上限 30 fps**。
+你自己在主循环里定的动画节拍调得再快也没用，会被这个定时器卡住。想更高必须改它：
+
+```python
+disp = lv.display_get_default()
+disp.get_refr_timer().set_period(16)      # 对：绑定把它挂成 display_t 的方法
+```
+
+**会崩机的写法**：`lv.display_refr_timer(disp)`。`dir(lv)` 里确实有这个名字，
+`getattr` 也能拿到（所以属性检查骗过你），但把 display 指针传进去直接
+`Load access fault` 崩机。另外 `timer_t` 只有 `set_period`，**没有 `get_period`**。
+
+实测（同一套 UI，`stability` 应用，10 秒窗口）：
+
+| 刷新定时器 / 动画节拍 | fps | CPU | 图形负载 |
+|---|---|---|---|
+| 33 ms / 33 ms（默认） | 26–27 | 47% | 43% |
+| **16 ms / 16 ms** | **47–50** | 83% | 74% |
+
+**三个配套条件**，缺一个都上不去：
+
+1. **动画节拍与刷新周期对齐**（同设 16 ms），否则每帧白等半个周期
+2. **主循环末尾的 `sleep_ms` 会直接计入每帧**：30 Hz 时它藏在空闲间隙里没人察觉，
+   周期压到 16 ms 后 `16.6 + 5 = 21.6 ms` 就卡死在 46 fps。改 1 ms 后主循环 45→170 次/秒
+3. **大面积控件必须降频**：700×700 的仪表盘跟着 60 Hz 一起刷会吃掉 60% CPU，
+   要按倍数降到 ~100 ms 一次
+
+**为什么到不了 60**（实测拆解）：单次刷新 14.7 ms → 硬上限 68 fps，只剩 12% 余量；
+且 Python 每调一次 `lv.timer_handler()` 有约 4 ms 固定开销（1700 次/秒就吃掉 7 秒/10 秒），
+这个轮询粒度会把 16 ms 定时器拖成实际 ~20 ms 周期。
+**48–50 fps 是 MicroPython + LVGL 这套组合的现实天花板**，要真上 60 只能砍单次刷新面积。
+
+### 2.7 换屏 / 改分辨率（移植）
 
 光搬时序换不了屏，**init 序列才是关键资产**。
 
@@ -291,15 +334,41 @@ codec = audio.create("es8311", i2c, pa_pin=a["pa_enable"])
 codec.init(rate=24000)                  # 内部已写 0 dB 并开 PA
 codec.set_volume_pct(60)                # 或 set_volume_db(-6)
 
-i2s = audio.i2s_tx(rate=24000)
-i2s.write(audio.tone(500, 250, amp=0.5))   # 500 Hz / 250 ms 正弦
+i2s = audio.i2s_tx(rate=24000, ibuf=65536)   # ibuf 必须 ≥ 单次写入字节数，见 §4.2.1
+i2s.write(audio.tone(500, 250, amp=0.5))     # 500 Hz / 250 ms 正弦 = 24 KB
 ```
 
 **音量寄存器**：`0x00 = -95.5 dB（静音）`，`0xBF = 0 dB`，`0xFF = +32 dB`。
 `init()` 已显式写 `0xBF`，别自己写 `0x00`。
 
-**流式播放**：`tone()` 是一次性生成 bytes；长音频要按块 `write()`，
-每块 10–20 ms 量级，`write()` 是阻塞的。
+### 4.2.1 `write()` 阻塞多久：看缓冲，不只看分块
+
+`audio.i2s_tx(rate=...)` 默认 `ibuf=8192`。**一次 `write()` 的字节数超过缓冲剩余空间时，
+超出的部分只能边播边等，调用会一直阻塞到这段放完。**
+
+| 写入内容 | `ibuf` | 单次 `write()` 耗时 |
+|---|---|---|
+| 250 ms 音色（24 KB） | 8192（默认） | **~200 ms** |
+| 同上 | 32768 | 0.6 ms |
+| 同上，紧接着再写一次（上段未播完） | 32768 | **121–197 ms** |
+| 同上 | **65536** | **0.5 ms**（连按三下也是 0.5 ms） |
+
+规则一句话：**`ibuf` 要大于你单次 `write()` 的字节数**。给到 64 KB（约 2.7 段 250 ms 音色）
+就能整段一次拷进 DMA 立刻返回，声音在后台照常播完。
+
+```python
+try:
+    tx = audio.i2s_tx(rate=24000, ibuf=65536)
+except Exception:                       # 固件拒绝这个大小
+    tx = audio.i2s_tx(rate=24000)       # 退回默认 8192，别让音频整体初始化失败
+```
+
+**这个坑最阴的地方**：`write()` 通常是在 LVGL 事件回调（按键）里调的，那 200 ms
+正好落在 `lv.timer_handler()` 内部——表现是「按一下画面顿一下」，
+很容易误判成渲染慢或按键事件开销（实测就误判过一次，见 §9.4）。
+
+长音频仍然要分块（每块 10–20 ms），因为一块只够播这么长；
+但**短音效不要为了"安全"去切小块**，把缓冲加大、一次写完更省事。
 
 ### 4.3 录音
 
@@ -561,6 +630,32 @@ import bench_gauge; bench_gauge.run(20)      # 各刷新场景的纯渲染耗时
 | 每整分钟闪一下 | 写 `/stability.log` 阻塞 199 ms，DSI 出图被打断 | 拉长到 5 分钟，别紧跟 statvfs |
 | `gc.threshold` 设小后 fps 崩到 7 | 堆碎片化，分配变慢 | 别动，默认 -1 交给自动 GC |
 | 仪表盘刻度与进度弧错位 | scale 的 `rotation` 起点写反 | 与 arc 同起点：`set_rotation(135)` + `angle_range(270)` |
+| 帧率卡在 26–27 上不去 | 刷新定时器还是默认 33 ms（硬上限 30 fps） | `disp.get_refr_timer().set_period(16)`，见 §2.6 |
+| 调完定时器可变帧率还卡在 46 | 主循环末尾 `sleep_ms(5)` 直接计入每帧 | 改 1 ms，主循环 45→170 次/秒 |
+| `lv.display_refr_timer(disp)` **崩机** | 它是 `display_t` 的方法，不是模块级函数；传指针进去 `Load access fault` | 用 `lv.display_get_default().get_refr_timer()` |
+| `lv.font_montserrat_48` 报 `AttributeError` | `lv_conf.h` 只编了 14 / 16 / 24 三档 | 用 `lv_font_conv` 生成 binfont，见下方 |
+| 大字号用缩放实现，发糊且 fps 崩到 3 | `set_style_transform_scale()` 每次绘制都重新采样位图 | 用真字号 binfont，不要缩放 |
+| arc 角度报 `can't convert float to int` | `set_start_angle` / `set_end_angle` **只收 int** | 先 `int()` 取整；分段要留 1° 重叠盖拼缝 |
+| 给 arc 设 `set_style_bg_grad_*` 无效 | `lv_draw_arc_dsc_t` 只有单个 `color` 字段，没有 grad | **arc 不支持渐变**，用单色或拆多段固定色弧去拼 |
+
+**大字号：固件里没有就得自己生成**
+
+固件只编了 montserrat 14/16/24，写更大字号直接 `AttributeError`。
+离线生成只含数字的 binfont（8.4 KB，4bpp）：
+
+```bash
+npx lv_font_conv@1.5.2 --size 64 --bpp 4 --format bin --no-compress \
+  -o src/fonts/num64.bin --font Montserrat-SemiBold.ttf -r 0x30-0x39
+```
+
+```python
+with open("/fonts/num64.bin", "rb") as f:
+    _buf = f.read()                      # 必须模块级常驻引用！
+font = lv.binfont_create_from_buffer(_buf, len(_buf))
+```
+
+**`_buf` 一定要用模块级变量活着**。局部变量被 GC 回收后，字模就是野指针，
+后面绘制时崩，而且崩在毫不相关的调用点上，极难查。
 
 ### 9.3 触摸
 
@@ -578,6 +673,7 @@ import bench_gauge; bench_gauge.run(20)      # 各刷新场景的纯渲染耗时
 |---|---|---|
 | 静音但时钟正常 | 音量寄存器 `0x00` | 写 `0xBF` |
 | 启动后黑屏等 7 秒才进界面 | 在设备上用 Python 现算音色（6 音 × 6000 采样 × 5 泛音的 sin/exp） | 离线生成 PCM 文件，设备只 `read`（7682 ms → 244 ms） |
+| 按一下画面顿一下、连按更卡 | `i2s_tx` 默认 `ibuf=8192` 装不下整段音色，`write()` 阻塞 200 ms，且发生在 LVGL 事件回调里 | `ibuf` 大于单次写入字节数，250 ms 音色给 64 KB，见 §4.2.1 |
 | `I2S` 第二实例把第一个干掉 | 同 `i2s_id` 单例 | 分时 / `audio_duplex` |
 | 双工 `readinto()` 永久阻塞 | master 下 TDM 的 `bclk_div` 不生效 | TX/RX 都改 std 32bit |
 | AEC 压不下去 | ref 通道拿错，或没用 16 kHz | ref = MIC3，24k→16k 整数抽取 |
@@ -597,6 +693,6 @@ import bench_gauge; bench_gauge.run(20)      # 各刷新场景的纯渲染耗时
 | 长稳 24h | 未做 | 观察 `gc.mem_free()` 与 LVGL 是否缓慢下降 |
 | 电源自锁 / 长按关机 | 未做 | 骨架见 §6.3，接之前先确认不会把自己锁死断电 |
 | 音频流式播放 | 未做 | 长音频按 10–20 ms 分块 `write()` |
-| 换屏能力（init 表抽到 Python） | 未做 | 见 §2.6 |
+| 换屏能力（init 表抽到 Python） | 未做 | 见 §2.7 |
 | RTC / 充电实测 | 待硬件 | 驱动就绪，板未装配 |
 | 官方 LVGL demo | 不可用 | `lv_conf.h` 里 `LV_USE_DEMO_*` 全 0，且 demo 是 C 函数未进绑定 |
