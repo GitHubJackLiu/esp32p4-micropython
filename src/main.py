@@ -50,7 +50,8 @@ def rule(ch="=", n=46):
 #   stress    控件压力测试，屏幕上有 HUD 计数
 #   touch     触摸五点标定，屏幕上有靶心，按提示点
 #   touchview 标定后验证：十字跟随手指，显示坐标
-MODE = "touchview"
+#   icons     图标网格刷新演示（内置 SYMBOL 图标，带 fps）
+MODE = "icons"
 
 
 def banner():
@@ -436,6 +437,11 @@ def main():
         import touchcal
 
         touchcal.echo()
+        return
+    if MODE == "icons":
+        import demo_icons
+
+        demo_icons.run()
         return
     try:
         import bench
