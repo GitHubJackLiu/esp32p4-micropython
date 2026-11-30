@@ -7,14 +7,14 @@
 
 | 项 | 值 |
 |---|---|
-| 文件 | `ESP32_P4_WS34-PRE_REV3_C6_WIFI-20261130-da11552.bin` |
-| 大小 | 2 779 744 字节（2.65 MiB） |
-| 构建时间 | 2026-11-30 11:36（GMT+8） |
-| 源码 commit | `da11552` |
-| CI run | [#46347521552](https://github.com/GitHubJackLiu/esp32p4-micropython/actions/runs/46347521552)（success） |
-| 产物名 | `firmware-ESP32_P4_WS34-PRE_REV3_C6_WIFI-36` |
-| MD5 | `1abf2c6ccd10442dc3a81efe7ec80f94` |
-| SHA256 | `9e5b5e679cc77068b35da7095901623806a87238030d7fee992d5a22aaaf2af6` |
+| 文件 | `ESP32_P4_WS34-PRE_REV3_C6_WIFI-20261130-510063b.bin` |
+| 大小 | 2 781 216 字节（2.65 MiB） |
+| 构建时间 | 2026-11-30 12:50（GMT+8） |
+| 源码 commit | `510063b` |
+| CI run | [#46355364195](https://github.com/GitHubJackLiu/esp32p4-micropython/actions/runs/46355364195)（success） |
+| 产物名 | `firmware-ESP32_P4_WS34-PRE_REV3_C6_WIFI-37` |
+| MD5 | `5a607d9869ca5332df807f9dffd4aaf4` |
+| SHA256 | `f0896a099961dea05d00fce26c83b487d5025e70a30745acb0ddf10771a4c79b` |
 
 镜像校验（`esptool image-info`）：
 
@@ -31,7 +31,7 @@ Entry point   : 0x4ff29ed0
 ## 烧录
 
 ```bash
-python tools/flash.py --flash --firmware firmware/ESP32_P4_WS34-PRE_REV3_C6_WIFI-20261130-da11552.bin
+python tools/flash.py --flash --firmware firmware/ESP32_P4_WS34-PRE_REV3_C6_WIFI-20261130-510063b.bin
 ```
 
 擦整片 flash 后，`src/` 下的 Python 需重新部署：
@@ -44,7 +44,7 @@ python tools/deploy.py --repl
 
 | 层 | 内容 |
 |---|---|
-| 固件 | MicroPython v1.29.0 + LVGL 9.3.0 + 自定义板级 `ESP32_P4_WS34` |
+| 固件 | MicroPython v1.29.0 + LVGL 9.3.0 + 自定义板级 `ESP32_P4_WS34`；`LV_USE_FONT_COMPRESSED=1`，中文 binfont 可用 |
 | C 模块 | `dsi_panel`（JD9365 800×800）、`audio_duplex`（全双工 I2S）、`aec`（esp-sr 2.4.7 纯 AEC） |
 | 应用 | `main.py` 板级自检 + MODE 入口分发、`bench.py` 帧率/内存/压力基线、`demo_icons.py` 图标网格刷新（约 204 fps）、`touchcal.py` 五点触摸标定 |
 | 驱动 | `display.py` / `indev.py` / `net.py` / `audio/`（ES8311 播放 + ES7210 四路录音） |
@@ -62,7 +62,8 @@ with_lvgl     = yes
 
 | 日期 | commit | 说明 |
 |---|---|---|
-| 2026-11-30 | `da11552` | 当前版本：应用层 demo + 基线 + 标定，音频链路完整 |
+| 2026-11-30 | `510063b` | 当前版本：开启压缩字体解码，中文 binfont 可用 |
+| 2026-11-30 | `da11552` | 应用层 demo + 基线 + 标定，音频链路完整 |
 | 2026-11-30 | `c498306` | AEC 首次编译通过（esp-sr 2.4.7 引入） |
 | 2026-11-30 | `7e07d15` | 全双工 audio_duplex 打通（双 std 32bit） |
 
