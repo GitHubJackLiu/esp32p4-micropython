@@ -21,17 +21,37 @@ REG_POINT0 = 0x8150
 ADDR_INT_HIGH = 0x5D   # 复位时 INT 悬空/拉高
 ADDR_INT_LOW = 0x14    # 复位时 INT 拉低
 
+# 五点标定结果（touchcal.py 写），仿射：sx = a*rx + b*ry + c, sy = d*rx + e*ry + f
+CAL_PATH = "/touch_calib.json"
+
+
+def load_calib(path=CAL_PATH):
+    """读标定系数，没有或损坏返回 None。"""
+    try:
+        import json
+
+        with open(path) as f:
+            d = json.load(f)
+        m = d.get("m")
+        if m and len(m) == 6:
+            return tuple(float(v) for v in m)
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
 
 @register("gt911")
 class GT911(Touch):
     def __init__(self, i2c, addr=None, rst=None, width=800, height=800,
-                 src_width=None, src_height=None):
+                 src_width=None, src_height=None, calib=True):
         self.i2c = i2c
         self.width = width
         self.height = height
         # 触摸 IC 自身配置的坐标范围，与屏幕分辨率不同时需要缩放
         self.src_width = src_width or width
         self.src_height = src_height or height
+        # 有标定系数就优先用仿射，否则退回「等比缩放」这条粗糙路径
+        self.cal = load_calib() if calib is True else (calib or None)
         self._rst = Pin(rst, Pin.OUT, value=1) if rst is not None else None
         # 最近一次原始读数 (raw_x, raw_y, track_id, points)，调试缩放用
         self.last_raw = None
@@ -146,11 +166,16 @@ class GT911(Touch):
         ry = buf[2] | (buf[3] << 8)
         self.last_raw = (rx, ry, buf[4], n)
 
-        x, y = rx, ry
-        if self.src_width != self.width:
-            x = x * self.width // self.src_width
-        if self.src_height != self.height:
-            y = y * self.height // self.src_height
+        if self.cal:
+            a, b, c, d, e, f = self.cal
+            x = int(a * rx + b * ry + c)
+            y = int(d * rx + e * ry + f)
+        else:
+            x, y = rx, ry
+            if self.src_width != self.width:
+                x = x * self.width // self.src_width
+            if self.src_height != self.height:
+                y = y * self.height // self.src_height
 
         if x < 0:
             x = 0

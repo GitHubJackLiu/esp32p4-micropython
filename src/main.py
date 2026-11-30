@@ -8,6 +8,8 @@
   5. 进入心跳
 
 设计原则：不硬编码引脚，全部从 board_config.py 读。
+
+MODE 开关在文件下方（入口开关一节）：默认跑压力测试，屏幕上能看到计数。
 """
 
 import gc
@@ -38,6 +40,17 @@ except ImportError:
 
 def rule(ch="=", n=46):
     print(ch * n)
+
+
+# ===================== 入口开关 =====================
+# 上电跑什么，改这一行就够。正式应用把自己的入口函数加进分发即可。
+#   selftest  板级自检 + 心跳（原来的行为）
+#   fps       三种刷新场景耗时（无界面，串口输出）
+#   mem       控件数量 → 堆占用
+#   stress    控件压力测试，屏幕上有 HUD 计数
+#   touch     触摸五点标定，屏幕上有靶心，按提示点
+#   touchview 标定后验证：十字跟随手指，显示坐标
+MODE = "touchview"
 
 
 def banner():
@@ -410,6 +423,36 @@ def heartbeat():
 
 
 def main():
+    print("[i] MODE = %s" % MODE)
+    if MODE == "selftest":
+        _selftest()
+        return
+    if MODE == "touch":
+        import touchcal
+
+        touchcal.run()
+        return
+    if MODE == "touchview":
+        import touchcal
+
+        touchcal.echo()
+        return
+    try:
+        import bench
+    except ImportError as e:
+        print("[!] 测试模块不可用: %s" % e)
+        return
+    if MODE == "fps":
+        bench.fps()
+    elif MODE == "mem":
+        bench.mem()
+    elif MODE == "stress":
+        bench.stress()
+    else:
+        print("[!] 未知 MODE: %s（可选 selftest / fps / mem / stress / touch）" % MODE)
+
+
+def _selftest():
     banner()
     show_config()
     check_display()

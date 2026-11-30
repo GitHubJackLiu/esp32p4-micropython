@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 |---|---|
-| 板卡 | Waveshare ESP32-P4-WIFI6-Touch-LCD 3.4″，800×800，JD9365，32 MB Flash |
+| 板卡 | Waveshare ESP32-P4-WIFI6-Touch-LCD 3.4″，800×800 **圆屏**（四角不可见），JD9365，32 MB Flash |
 | 芯片 | ESP32-P4 **rev 1.0**（必须 `PRE_REV3_C6_WIFI` 变体） |
 | MicroPython | v1.29.0 |
 | ESP-IDF | v5.5.2 |
@@ -45,6 +45,8 @@
 | 显示 | `dsi_panel`（C 模块） | `info/init/backlight/fill/blit` |
 | LVGL UI | `display.py` | `init/show_text/tick/screen/brightness` |
 | 触摸 | `indev.py` | `attach_touch/get_touch/stats`；**不要重复创建驱动** |
+| 触摸标定 | `touchcal.py` | `run()` 五点仿射（残差 3.9 px）→ `/touch_calib.json`；`echo()` 验证 |
+| 性能基线 | `bench.py` | `fps()/mem()/stress()`；全屏 37 fps，局部 171 fps |
 | WiFi | `net.py` | `wlan/info/scan/wait_connected/check_internet` |
 | 音频播放 | `audio/`（ES8311，纯 Python） | `tone()` 生成正弦 |
 | 音频录音 | `audio/es7210.py` | 四路 TDM，`split_tdm32()` 拆包 |
@@ -67,7 +69,8 @@ python tools/deploy.py --repl             # 同步 src/ 并进 REPL
 
 ## 设备交互要点
 
-`main.py` 自检后会进心跳循环占住 REPL。要执行命令先发 Ctrl-C：
+`main.py` 用 `MODE` 开关分发（`selftest` / `fps` / `mem` / `stress` / `touch` / `touchview`），
+默认不再进心跳。`selftest` 模式会进心跳占住 REPL，要执行命令先发 Ctrl-C：
 
 ```python
 import serial, time
@@ -85,6 +88,8 @@ s.write(b"import xxx; xxx.run()\r\n")
 |---|---|
 | 屏亮但全黑 | 背光**低电平有效**，`display.backlight()` 已处理 |
 | 触摸地址在 0x5D/0x14 间漂移 | 驱动被重复创建，用 `indev.get_touch()` |
+| `print(lv_obj)` / `dir(lv_obj)` 直接 panic | **禁止打印或枚举 lv 对象**（绑定在 MP 1.29 上的缺陷），只按已知 API 名调用 |
+| 触摸整体偏移 | 已修：`/touch_calib.json` 仿射系数，`touchcal.run()` 重标 |
 | `bytearray * int` TypeError | MicroPython 不支持，用 `bytes * int` |
 | `array.frombytes` 不存在 | 用 `struct.unpack_from` 逐项拆 |
 | `machine.I2S` 没有 `read()` | 只有 `readinto(buf)` |
@@ -105,9 +110,8 @@ s.write(b"import xxx; xxx.run()\r\n")
 
 ## 当前未完成
 
-- 触摸坐标标定（用户暂缓）：左上读到 `(227,88)`，应为 `(0,0)`
-- UI 压力测试 / 帧率基线：脚本起草中，LVGL 大量控件会触发
-  `Load address misaligned` 崩溃（疑似 LVGL 内存池耗尽），需查 `lv_conf.h` 的
-  `LV_MEM_SIZE` 或改用法
+- UI 压力测试：已测，600 控件不崩。原「控件多→`Load address misaligned`」是误判，
+  真因是 `print/dir` lv 对象，见高频坑
+- 双缓冲 / 分块异步 flush：仅在全屏 60 fps 有硬需求时做（现 37 fps）
 - 电源管理（自锁 GPIO46 / 长按关机 GPIO49）：未做
-- 长稳 24h、帧率基线、换屏能力：P2，有需求再做
+- 长稳 24h、换屏能力：P2，有需求再做
