@@ -96,14 +96,14 @@ s.write(b"import xxx; xxx.run()\r\n")
 | 播放+录音不能同时 | 同 id 单例，用 `audio_duplex` |
 | AEC 只处理几帧 | `write()` 阻塞，tone 要短（10ms） |
 
-完整踩坑表见 `docs/DEVGUIDE.md` §5（29 条，全部实机验证）。
+完整踩坑表见 `docs/DEVGUIDE.md` §9（分域整理，全部实机验证）。
 
 ## 文档索引
 
 | 文件 | 内容 |
 |---|---|
 | `README.md` | 为什么这样做、架构决策、构建细节 |
-| `docs/DEVGUIDE.md` | 怎么用：能力用法、踩坑表、剩余清单 |
+| `docs/DEVGUIDE.md` | **应用开发参考**（Python 层）：显示/触摸/音频/AEC/WiFi/电源的用法与坑 |
 | `docs/HARDWARE.md` | 硬件资源清单（引脚、器件地址） |
 | `docs/PORTING.md` | 移植可行性评估与分阶段路线 |
 | `docs/ADR-001-display-architecture.md` | 显示层分层理由 |

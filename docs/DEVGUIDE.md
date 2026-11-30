@@ -1,478 +1,568 @@
-# ESP32-P4 平台开发指导书
+# ESP32-P4 应用开发参考（Python 层）
 
-> **状态：平台能力已验证**。硬件能力层与构建流水线可用，剩余增强项见 §6.4。
-> 最后更新：2026-11-28
+> 这份文档给**写应用的人**用：能力怎么调、参数怎么配、哪里会炸。
+> 固件编译 / 板级移植 / 架构决策看 `README.md`、`docs/AI_HANDOFF.md`、`docs/PORTING.md`。
+> 平台已实机验证，最后更新 2026-11-30。
 
 ---
 
-## 0. 这个平台是什么
-
-**定位**：为后续项目提供一套已验证的硬件能力层 + 构建/烧录/部署流水线。
-**不包含**任何具体业务逻辑（雨量计算、上报策略、界面业务等）。
-
-**硬件**：Waveshare ESP32-P4-WIFI6-Touch-LCD 3.4"
+## 0. 三十秒对齐
 
 | 项 | 值 |
 |---|---|
-| SoC | ESP32-P4，**revision v1.0**（必须用 PRE_REV3 系列固件变体） |
-| 无线 | 无射频，靠板载 **ESP32-C6** 经 SDIO 提供 WiFi/BLE（esp-hosted） |
-| Flash | 32 MB（GigaDevice），**QIO @ 80 MHz** |
-| PSRAM | HEX 模式，31.5 MB 可用堆 |
-| 屏 | 3.4" 800×800，**JD9365**，MIPI-DSI 2-lane@1500Mbps，DPI 80MHz |
-| 触摸 | **GT9271**（寄存器兼容 GT911），I2C 0x5D / 0x14 |
-| 音频 | ES8311（DAC）+ ES7210（麦克风 ADC），I2S，功放使能 GPIO53 |
+| 板卡 | Waveshare ESP32-P4-WIFI6-Touch-LCD 3.4″，800×800 **圆屏**，32 MB Flash |
+| 芯片 | ESP32-P4 **rev 1.0** → 固件必须 `PRE_REV3_C6_WIFI` 变体 |
+| 软件 | MicroPython v1.29.0 / ESP-IDF v5.5.2 / LVGL 9.3.0 |
+| 堆 | PSRAM **31.5 MB**（LVGL 也用这块，没有独立内存池） |
+| 无线 | P4 无射频，WiFi/BT 全靠板载 ESP32-C6（esp-hosted，SDIO） |
 
-**软件版本锚点**
-
-| 组件 | 版本 | 锁定位置 |
-|---|---|---|
-| MicroPython | v1.29.0 | `firmware.yml` 的 `mp_ref` |
-| ESP-IDF | v5.5.2 | `firmware.yml` 的 `IDF_VER`（MicroPython P4 锁文件要求） |
-| LVGL | **9.3.0** | 绑定子模块提交 `c033a98afddd…` |
-| lv_binding_micropython | `032dda4b7e84…` | `firmware.yml` 拉取步骤 |
-| 分区表 | app 4 MB | `partitions/partitions-32MiB.csv` |
+**三条硬约束**：烧录偏移 `0x2000`；固件必须 `PRE_REV3_C6_WIFI`；WiFi 例外启动要十几秒。
 
 ---
 
-## 1. 能力总览
+## 1. 工程骨架与入口
 
-| 能力 | 状态 | 入口 |
-|---|---|---|
-| 屏幕点亮 / 刷图 / 调光 | ✅ 实机 | `dsi_panel`（C 模块） |
-| LVGL 图形界面 | ✅ 实机 | `display.py` |
-| 触摸输入 | ✅ 实机 | `indev.py` + `touch/gt911.py` |
-| 背光 PWM 0–100 | ✅ 实机 | `dsi_panel.backlight(pct)` |
-| WiFi | ✅ 实机（含 HTTP 通） | `net.py` |
-| I2C 总线与器件扫描 | ✅ 实机 | `board_config.py` + `machine.I2C` |
-| 电源键读取 | ✅ 实机 | `board_config.POWER` |
-| RTC BQ32002 | ⚠️ 驱动就绪，硬件未装 | `rtc/` |
-| 充电 IP2369 | ⚠️ 驱动就绪，硬件未装 | `power/` |
-| 音频播放（ES8311 DAC） | ✅ 实机（500Hz 正弦验证通过） | `audio/`（见 §4.5） |
-| 音频录音（ES7210 ADC） | ✅ 实机（TDM 四路拆分验证通过） | `audio/es7210.py`（见 §4.6） |
-| AEC 实时回采 | ⚠️ 硬件通，Python 层做不到同时收发 | 见 §6.2 |
-| 电源自锁 / 关机 | 📝 仅文档约定，不排期 | 见 §6.1 |
-
----
-
-## 2. 新项目接入步骤
-
-1. **复制本仓库**为项目起点（或直接在本仓库开分支）。
-2. **改配置**：
-   - `config/board.json` —— 烧录脚本用（flash 大小、偏移、串口）
-   - `src/board_config.py` —— **引脚与总线的唯一事实来源**，代码里不写死引脚
-3. **建 GitHub 仓库并推送**，手动触发 `build-firmware`（见 §7）。
-4. **烧录**：`python tools/flash.py --flash --port COMx --firmware <产物.bin>`
-5. **部署应用**：`python tools/deploy.py --port COMx`（同步 `src/`）
-6. **写应用**：从 `src/main.py` 开始。自检逻辑不属于应用，正式项目里应该关掉
-   （见 §3 的入口约定）。
-
----
-
-## 3. 分层架构与入口约定
+### 1.1 目录分工
 
 ```
-cmodules/            只放"必须 C"的东西：时序、带宽、DMA
-  dsi_panel/         面板 init 表、flush、背光 PWM
-  micropython.cmake  所有 C 模块的唯一入口（见 §5 的分号坑）
-
-src/lib/             能力层（纯 Python，可热改）
-  display.py         显示统一入口（面板 + LVGL + 可选触摸）
-  indev.py           触摸 → LVGL 输入设备
-  net.py             WiFi（C6 hosted）
-  audio/             ES8311 播放 + I2S 封装 + 测试音（见 §4.5）
-  touch/             触摸驱动 + 型号分发
-  rtc/  power/       RTC / 充电 IC
-  boot_screen.py    几何自检图样（无 LVGL 时的兜底）
-
-src/main.py          应用入口（当前是板级自检，正式项目请改造）
-
-boards/              自定义板级定义（CI 拷进 ports/esp32/boards/）
-partitions/          自定义分区表（CI 拷进 ports/esp32/）
-docs/                架构决策、移植评估、本指导书
+src/main.py     应用入口（MODE 开关分发）
+src/lib/        能力层，纯 Python，改完 deploy 即生效
+src/bench.py    帧率 / 内存 / 压力测试
+src/touchcal.py 触摸五点标定 + 回显验证
+src/demo_icons.py 图标刷新演示
+cmodules/       只放"必须 C"的：dsi_panel / audio_duplex / aec
 ```
 
-**入口约定**：应用从 `src/main.py` 的 `main()` 进入。自检（`banner/show_config/
-scan_i2c/check_*/heartbeat`）只在平台验证阶段需要；正式项目建议保留一个
-`--selftest` 开关或环境标志，默认直接进业务。
+**该不该写 C 模块**：要 DMA、每帧 MB 级数据、微秒级时序 → C；寄存器读写、协议、状态机 → Python。
 
-**判断标准**：某件事该不该写成 C 模块？
-- 需要 DMA、每帧 MB 级数据、微秒级时序 → C
-- 只是寄存器读写、协议、状态机 → Python
+### 1.2 写第一个应用
 
----
-
-## 4. 已验证能力的用法
-
-### 4.1 显示（C 模块 `dsi_panel`）
+`main.py` 用 `MODE` 常量分发，上电直接进对应程序，不再默认跑自检：
 
 ```python
-import dsi_panel
-dsi_panel.init()             # LDO3 → DSI bus → DBI → JD9365 → reset → 197 条命令
-dsi_panel.backlight(60)      # 0..100；backlight(True/False) 也兼容
-dsi_panel.fill(0xF800)       # RGB565 全屏填充
-dsi_panel.blit(x, y, w, h, buf)   # 贴 RGB565 数据块，buf 长度须 ≥ w*h*2
-dsi_panel.info()             # 尺寸/驱动/缓冲/亮度等
-dsi_panel.deinit()
+# main.py
+MODE = "myapp"       # selftest / fps / mem / stress / touch / touchview / icons / myapp
+
+def main():
+    print("[i] MODE = %s" % MODE)
+    if MODE == "myapp":
+        import myapp
+        myapp.run()
+        return
+    ...
 ```
 
-### 4.2 LVGL（`display.py`）
+应用自己的入口长这样：
+
+```python
+# src/myapp.py
+import lvgl as lv
+import display
+
+def run():
+    display.init(buf_lines=80, backlight=60, touch=True)
+    scr = lv.screen_active()
+
+    label = lv.label(scr)
+    label.set_text("HELLO")
+    label.center()
+
+    while True:
+        display.tick()          # 泵 LVGL，界面才动
+```
+
+部署：`python tools/deploy.py --port COM3`（同步 `src/` 并软复位）。
+
+### 1.3 能力索引
+
+| 能力 | 模块 | 状态 | 章节 |
+|---|---|---|---|
+| 屏幕点亮 / 刷图 / 调光 | `dsi_panel`（C） | ✅ | §2 |
+| LVGL 界面 | `display.py` | ✅ | §2 |
+| 触摸输入 | `indev.py` + `touch/gt911.py` | ✅ | §3 |
+| 触摸坐标标定 | `touchcal.py` | ✅ 残差 3.9 px | §3.3 |
+| 音频播放（ES8311） | `audio/` | ✅ | §4.2 |
+| 音频录音（ES7210） | `audio/es7210.py` | ✅ 四路 TDM | §4.3 |
+| 全双工播放+录音 | `audio_duplex`（C） | ✅ | §4.4 |
+| AEC 回声消除 | `aec`（C，esp-sr 2.4.7） | ✅ 压到 17.6% | §4.5 |
+| WiFi | `net.py` | ✅ 含 HTTP | §5 |
+| 电源键读取 | `board_config.POWER` | ✅ 只读 | §6 |
+| 电源自锁 / 关机 | — | ❌ 未实现 | §6 |
+| RTC BQ32002 | `rtc/` | ⚠️ 驱动就绪，未装配 | §7 |
+| 充电 IP2369 | `power/` | ⚠️ 驱动就绪，未装配 | §7 |
+
+---
+
+## 2. 显示与 UI
+
+### 2.1 `display.py`（唯一推荐入口）
 
 ```python
 import display
-info = display.init(buf_lines=80, backlight=60)   # touch=True 默认自动接触摸
-display.show_text("HELLO")
-label = display.show_touch_test()                 # 计数按钮，验证交互
-display.screen()          # lv.screen_active()，往上加控件
-display.tick()            # 主循环每轮调用（或 display.run()）
-display.brightness(40)
+info = display.init(buf_lines=80, backlight=60, touch=True)
+# info = {width, height, color_format, buf_lines, buf_bytes}
 ```
 
-**Python 侧只碰 `display.py`**，不要直接调 `dsi_panel` 或 `lvgl`，
-这样以后换屏/换框架只改一层。
+| 函数 | 说明 |
+|---|---|
+| `init(buf_lines=80, backlight=60, touch=True)` | 面板 + LVGL + 可选触摸；重复调用安全。`buf_lines` 越大帧率越好、内存越多（80 行 = 125 KB） |
+| `screen()` | `lv.screen_active()`，往上加控件 |
+| `tick()` | 跑一次 `lv.timer_handler()`，主循环每轮调 |
+| `run(delay_ms=5)` | 无限循环泵 LVGL（演示用） |
+| `brightness(pct)` | 背光 0..100 |
+| `show_text(text)` / `show_touch_test()` | 最简验证界面 |
+| `touch_attached()` / `lvgl_available()` | 状态查询 |
 
-### 4.3 触摸（`indev.py`）
+**不要直接调 `lvgl` / `dsi_panel`**（调试除外）。换屏、换 UI 框架只改这一层。
+
+### 2.2 `dsi_panel`（C 模块，底层）
+
+```python
+import dsi_panel
+dsi_panel.init()                       # LDO3 → DSI → DBI → JD9365 → reset → 197 条命令
+dsi_panel.info()                       # 尺寸/驱动/亮度/引脚
+dsi_panel.backlight(0..100)            # 背光；True/False 也兼容
+dsi_panel.fill(0xF800)                 # RGB565 全屏填充
+dsi_panel.blit(x, y, w, h, buf)        # 贴块，buf ≥ w*h*2 字节
+dsi_panel.lvgl_init(buf_lines)         # display.init() 内部调
+```
+
+### 2.3 LVGL 三条红线
+
+1. **不要 `print` / `dir()` 任何 lv 对象** —— 本固件上必崩（`Load access fault`，
+   绑定在 MP 1.29 的缺陷）。只调已知 API：`set_pos/set_size/set_style_*/set_text/center/align`。
+2. **不要重复创建触摸驱动** —— 用 `indev.get_touch()` 复用，见 §3.2。
+3. **`tick()` 不能停** —— LVGL 的刷新、动画、输入全在 `lv.timer_handler()` 里；主循环阻塞超过 100ms 界面就僵。
+
+### 2.4 性能基线（实机）
+
+| 场景 | 耗时 | 折算 |
+|---|---|---|
+| 全屏刷新 800×800（1.28 MB） | 26.95 ms | 37 fps，47.5 MB/s |
+| 300×300 局部刷新 | 5.86 ms | 171 fps |
+| 25 格图标持续换色换图标 | — | **204 fps** |
+| 控件内存 | ≈1.35 KB/个（button+label） | 600 个未崩，峰值 540 KB |
+
+**结论**：瓶颈是 flush 带宽（80 行 × 10 块同步刷），不是渲染。整屏重画 ≤37 fps，
+局部刷新能到 200 fps。动画、列表滚动都按"只重绘变化区域"设计。
+
+### 2.5 换屏 / 改分辨率（移植）
+
+光搬时序换不了屏，**init 序列才是关键资产**。
+
+| 步骤 | 位置 | 做什么 |
+|---|---|---|
+| 1 | `cmodules/dsi_panel/jd9365_init_cmds.h` | 换面板 → 换 197 条 DCS 初始化表 |
+| 2 | `cmodules/dsi_panel/mod_dsi_panel.c` | DPI 时序（hbp/hpw/hfp、vbp/vpw/vfp）、lane 数、lane 速率、LDO 电压 |
+| 3 | `cmodules/dsi_panel/lvgl_disp.c` | `LVGL_HOR_RES` / `LVGL_VER_RES` 两个宏（当前 800×800 硬编码） |
+| 4 | `src/board_config.py` 的 `DISPLAY` | 宽高、RST/BL 引脚、lane 参数（Python 层读这里） |
+| 5 | 圆屏场景 | 靶点、卡片、边距都按半径 400 算，四角不可见 |
+
+**不建议现在就抽 init 表到 Python**：C 侧只需提供"发任意 DCS 序列"的能力后，
+搬表才有意义；当前换屏属于重编译级别改动（P2 项）。
+
+---
+
+## 3. 触摸
+
+### 3.1 `indev.py`
 
 ```python
 import indev
-indev.attach_touch()      # 自动按 board_config 建驱动并绑定
-indev.get_touch()         # 取已有实例 —— 上层必须复用它
-indev.stats()             # reads / presses / errors / touch{addr, addr_flips}
+indev.attach_touch()        # 按 board_config 建驱动并绑到 LVGL（display.init 已代做）
+tp = indev.get_touch()      # 取已有实例，上层必须复用
+indev.stats()               # {reads, presses, errors, last, touch{addr, addr_flips}}
 ```
 
-> ⚠️ **绝不要重复创建触摸驱动**。GT9271 每次构造都会复位芯片，地址由复位瞬间
-> 的 INT 电平决定（本板 INT 悬空），重复构造会把地址在 `0x5D` / `0x14` 之间改掉。
+驱动本身（直接读坐标，不走 LVGL）：
 
-**坐标标定（已完成，实机）**。这颗触摸 IC 的原始坐标与屏幕坐标不重合
-（点左上角读到 `(227,88)`），必须过一次仿射变换。工具与结果：
+```python
+import touch, board_config as cfg
+from machine import I2C, Pin
+bus = cfg.I2C_BUS[0]
+i2c = I2C(bus["id"], scl=Pin(bus["scl"]), sda=Pin(bus["sda"]), freq=bus["freq"])
+tp = touch.create(cfg.TOUCH, i2c)
+p = tp.read()               # (x, y, True) 或 None
+```
+
+### 3.2 唯一实例原则（踩过）
+
+GT9271 每次构造都会复位芯片，**地址由复位瞬间的 INT 电平决定**，本板 INT 悬空 →
+地址会在 `0x5D` / `0x14` 之间跳。重复构造会让先建的实例全部读写失败。
+
+- 只用 `indev.get_touch()`，不要 `touch.create()` 第二次
+- 运行中地址漂移由驱动 `_recover()` 自愈（500ms 节流重探）
+- 回调层已兜住异常，不允许穿透到 LVGL（会打断主循环）
+
+### 3.3 坐标标定
+
+原始坐标与屏幕坐标不重合（点左上角读到 `(227,88)`），必须过一次仿射：
 
 ```python
 import touchcal
-touchcal.run()      # 五点标定：屏幕画靶心 → 采集原始坐标 → 最小二乘拟合 → 写 json
-touchcal.echo()     # 标定后验证：十字跟随手指，显示屏幕/原始坐标
+touchcal.run()      # 五点标定：画靶心 → 采集 → 最小二乘 → 写 /touch_calib.json
+touchcal.echo()     # 复验：十字跟随手指，显示屏幕/原始坐标
 ```
 
-- 靶点：**上/右/下/左 + 中心**，半径 310。**圆屏**四角不可见，别用四角标定。
-- 系数存 `/touch_calib.json`，`gt911.py` 构造时自动加载；
-  没有文件时退回单纯的等比缩放（`src_width/src_height`）。
-- 实机结果：5 点最大残差 **3.9 px**，3 点复验平均 **10.8 px**（≈1.3% 屏宽，
-  按 60 px 以上的可点区域设计无感）。
+| 项 | 说明 |
+|---|---|
+| 靶点 | 上/右/下/左 + 中心，半径 310（**圆屏**，四角画不到） |
+| 系数 | `sx = a*rx + b*ry + c`，`sy = d*rx + e*ry + f`，存 `/touch_calib.json` |
+| 加载 | `gt911.py` 构造时自动读；无文件则退回等比缩放 |
+| 实测 | 5 点最大残差 **3.9 px**，3 点复验平均 **10.8 px**（≈1.3% 屏宽） |
 
-### 4.4 WiFi（`net.py`）
+禁用标定：`GT911(..., calib=False)`，或删掉 `/touch_calib.json`。
+可点区域不要小于 60×60 px，10 px 误差无感。
+
+### 3.4 换触摸芯片（移植）
+
+1. 在 `src/lib/touch/` 新建驱动，用装饰器注册，继承 `Touch` 基类：
 
 ```python
-import net
-net.available()                       # 固件是否编入 WiFi
-net.scan()                            # 默认先等 2s（必须，见下方坑）
-net.connect("SSID", "PASSWORD", timeout=15)
-net.wait_connected(timeout_s=15)      # 等联网，需要联网的业务逻辑应该用这个
-net.info()                            # {mac, status, connected, ifconfig, rssi}
-net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真通
+from . import Touch, register
+
+@register("ft5x06")            # 与 board_config.TOUCH["chip"] 对应
+class FT5X06(Touch):
+    def __init__(self, i2c, addr=None, rst=None, width=800, height=800, **kw):
+        ...
+    def read(self):
+        return (x, y, True)     # 无事件返回 None，绝不抛异常
 ```
 
-> ⏱ **C6 从断电到可用要十几秒**（C6 自身启动 + hosted 建链 + WPA 握手）。
-> 实测开机第 4 秒仍是 `STAT_IDLE`，一分钟左右才稳定 `STAT_GOT_IP`。
-> **任何需要联网的逻辑都不要在开机瞬间判断**，用 `net.wait_connected()`。
-> 平台的 `main.py` 也是这么处理的：自检里只等 1 秒就往下走，20 秒后在心跳里
-> 做一次延迟复查并打结论，避免拖慢开机。
+2. `src/lib/touch/__init__.py` 的 `_load_builtin()` 里加 `from . import ft5x06`。
+3. `board_config.TOUCH` 改 `chip` / `i2c_addr` / `reset` / 宽高。上层代码不动。
 
-### 4.5 音频播放（`audio/`，纯 Python）
+**移植必看的三条**（GT911 踩出来的）：
+
+- 16 位寄存器地址必须 `addrsize=16`，否则通信必失败
+- **先读坐标、后清状态标志**，顺序反了读到清零后的残留值（会得到满屏 `(799,799)`）
+- 本板这颗 GT9271 的坐标**没有 track id 字节**（`0x8150` 直接是 X），
+  按标准 GT911 解析会得到 40000+ 假坐标
+- 触点数为 0 或 >5 都当无效，清标志后丢弃
+
+---
+
+## 4. 音频
+
+### 4.1 总览与单例约束
+
+| 通路 | 模块 | 备注 |
+|---|---|---|
+| 播放 | `audio/i2s_tx` + ES8311 | `machine.I2S` |
+| 录音 | `audio/i2s_rx_tdm` + ES7210 | 32bit stereo 容器收 4slot TDM |
+| 全双工 | `audio_duplex`（C） | 同一 channel 双 handle，**必须用这个** |
+
+**`machine.I2S` 按 `i2s_id` 存单例**：建第二个实例会 deinit 第一个。
+所以播放与录音只能分时；边放边录必须走 `audio_duplex`。
+
+**MCLK 由固件补丁硬编码 GPIO13，`mclk_multiple=512`**：24 kHz → 12.288 MHz，
+同时命中 ES8311 与 ES7210 的系数表。Python 侧不用传 `mck`。
+
+### 4.2 播放
 
 ```python
 from machine import I2C, Pin
-import board_config as cfg
-import audio
+import board_config as cfg, audio
 
-a = cfg.I2S_AUDIO
-b = cfg.I2C_BUS[0]
+a, b = cfg.I2S_AUDIO, cfg.I2C_BUS[0]
 i2c = I2C(b["id"], scl=Pin(b["scl"]), sda=Pin(b["sda"]), freq=b["freq"])
+
 codec = audio.create("es8311", i2c, pa_pin=a["pa_enable"])
-codec.init(rate=24000)                 # 内部已设 0 dB，开 PA
-codec.set_volume_pct(60)               # 或 set_volume_db(-6)
+codec.init(rate=24000)                  # 内部已写 0 dB 并开 PA
+codec.set_volume_pct(60)                # 或 set_volume_db(-6)
 
 i2s = audio.i2s_tx(rate=24000)
-i2s.write(audio.tone(500, 250, amp=0.5))   # 500Hz / 250ms 正弦
+i2s.write(audio.tone(500, 250, amp=0.5))   # 500 Hz / 250 ms 正弦
 ```
 
-**三个必须记住的约束**：
+**音量寄存器**：`0x00 = -95.5 dB（静音）`，`0xBF = 0 dB`，`0xFF = +32 dB`。
+`init()` 已显式写 `0xBF`，别自己写 `0x00`。
 
-1. **MCLK 由固件补丁硬编码在 GPIO13，`mclk_multiple=512`** —— 24 kHz 下
-   12.288 MHz，同时命中 ES8311 与 ES7210 的系数表。Python 侧不用传 `mck`。
-2. **`machine.I2S` 同 id 不能双工** —— MicroPython 按 `i2s_id` 存单例，
-   建第二个实例会 deinit 第一个。播放和录音只能分时用；边放边录必须走 C 模块。
-3. **DAC32 音量寄存器：值越大越响** —— `0x00 = -95.5 dB（静音）`，
-   `0xBF = 0 dB`，`0xFF = +32 dB`。`init()` 会显式写 0xBF，别自己写 0x00。
+**流式播放**：`tone()` 是一次性生成 bytes；长音频要按块 `write()`，
+每块 10–20 ms 量级，`write()` 是阻塞的。
 
-> 排查旁路：`codec.init(use_mclk=False)` 改从 BCLK 派生内部时钟。若此模式能出声，
-> 说明 I2S 数据 / DAC / 模拟输出 / PA 全正常，问题只在 MCLK。
-> 设备上的 `audioloop.py` 是现成的持续播放脚本，直接 `import audioloop`。
+### 4.3 录音
 
-### 4.6 录音（`audio/es7210.py`，对齐小智 box_audio_codec）
+```python
+from audio.es7210 import ES7210, split_tdm32
 
-硬件接线（本板实测确认）：
+adc = ES7210(i2c).init()                # 四麦全开 + TDM I2S 输出
+rx = audio.i2s_rx_tdm()                 # 32bit stereo 容器
+raw = bytearray(64 * 8)
+n = rx.readinto(raw)
+chans = split_tdm32(raw[:n])            # [MIC1, MIC3(ref), MIC2, MIC4]
+```
+
+硬件对应关系（实测）：
 
 | ES7210 输入 | 实际接什么 |
 |---|---|
-| MIC1 | 真实麦 1 |
-| MIC2 | 真实麦 2 |
-| MIC3 | AEC 回采：RC 网络接 ES8311 OUTN/OUTP |
+| MIC1 / MIC2 | 真实麦 1 / 2 |
+| MIC3 | **AEC 回采**，RC 网络接 ES8311 输出 |
 | MIC4 | 悬空 |
 
-```python
-import audio, board_config as cfg
-from machine import I2C, Pin
-from audio.es7210 import ES7210
+- 必须 TDM：`REG12 SDOUT_MODE=10`，否则 ADC34 走 SDOUT2（本板没接），
+  MIC3 回采取不到
+- 32bit 容器 MSB 左对齐：**高 16 位 = slot0**，`split_tdm32()` 已用 `w >> 16` 处理
+- 一键验证：`import audiorec; audiorec.run(3)`
 
-b = cfg.I2C_BUS[0]
-i2c = I2C(b["id"], scl=Pin(b["scl"]), sda=Pin(b["sda"]))
-codec = ES7210(i2c).init()          # 四麦全开 + TDM I2S 输出
-
-rx = audio.i2s_rx_tdm()             # 32bit stereo 骗过 std 驱动收 TDM
-raw = bytearray(64 * 8)
-n = rx.readinto(raw)
-frames = split_tdm32(raw[:n])       # [mic1, mic3_ref, mic2, mic4]
-```
-
-设备上一键验证：`import audiorec; audiorec.run(3)`（打印四路 peak/RMS）。
-实测安静环境：mic1/mic2 有环境声，mic3/mic4 接近静音——接线正确。
-
-**为什么必须 TDM**：REG12 `SDOUT_MODE=00`（默认）时 ADC12→SDOUT1、
-ADC34→SDOUT2。本板 DIN 只接 SDOUT1，默认模式下 MIC3 回采物理上到不了 P4。
-设 `SDOUT_MODE=10`（TDM I2S）后四路都从 SDOUT1 出。
-
-**TDM slot 顺序**：`MIC1, MIC3, MIC2, MIC4`（小智源码注释 + datasheet Fig 2e）。
-32bit stereo 容器是 MSB 左对齐：**高 16 位 = slot0，低 16 位 = slot1**——
-逐字节拆的时候别搞反，反了会看到"麦静音、悬空脚有信号"。
-
-### 4.7 全双工（`audio_duplex` C 模块）
-
-**为什么必须 C**：`machine.I2S` 按 id 存单例，同 id 建第二个实例会 deinit 第一个。
-小智是同一 I2S channel 一次 `i2s_new_channel()` 拿 tx+rx 两个 handle，
-TX 配 std（ES8311）、RX 配 TDM 4 slot（ES7210）——MicroPython 的 Python API 做不到。
+### 4.4 全双工
 
 ```python
-import audio_duplex as duplex
-import audio
+import audio_duplex as duplex, audio
 from audio.es8311 import ES8311
 from audio.es7210 import ES7210, split_tdm32
 
 duplex.init(rate=24000, mclk_gpio=13, bclk_gpio=12, ws_gpio=10,
             dout_gpio=9, din_gpio=11, mclk_multiple=512)
-dac = ES8311(i2c, pa_pin=53).init()           # 默认 512 倍系数
-adc = ES7210(i2c).init()
+ES8311(i2c, pa_pin=53).init()
+ES7210(i2c).init()
 
-duplex.write(audio.tone(500, 100))            # 播放（16bit PCM，模块内部转 32bit）
-n = duplex.readinto(buf)                      # 同时录音，每帧 8 字节
-chans = split_tdm32(buf[:n])                  # [mic1, mic3_ref, mic2, mic4]
-
+duplex.write(audio.tone(500, 10))       # 10 ms 一块，别贪长
+n = duplex.readinto(buf)                # 每帧 8 字节（4slots × 2 × 16bit）
 duplex.deinit()
 ```
 
-设备上一键验证：`import audioduplex_test; audioduplex_test.run(3)`。
+**时钟关键点**：TX/RX 都用 std 32bit stereo。IDF 5.5.2 里 master 模式下
+`bclk_div` 对 TDM 不生效，TX(std) 与 RX(tdm4) 的 BCLK 对不上 → `readinto()`
+永久阻塞。64 bit/frame 与 4slot×16bit 物理等价，改 std 后自然一致。
+`write()` 内部把 16bit PCM 左移 16 位转 32bit。
 
-**时钟匹配的坑（重要）**：小智用 TX=std / RX=TDM，`bclk_div=8`。
-但 IDF 5.5.2 明确 `bclk_div` **只对 slave 生效**——master 下 TDM 按 4slot
-自己算 BCLK，与 std TX 不一致，实测 `readinto()` 永久阻塞。
-本模块改为 **TX/RX 都用 std 32bit stereo**：64 bit/frame 与 ES7210 的
-4slot×16bit TDM 物理等价，BCLK 两边自然一致。TX 的 `write()` 把传入的
-16bit PCM 左移 16 位转成 32bit，ES8311 Philips 取高 16 位还原样本。
+### 4.5 AEC 怎样启用
 
-### 4.8 AEC 回声消除（`aec` C 模块 + esp-sr 2.4.7）
+**不需要 model 分区、不需要唤醒词。** esp-sr 的纯 AEC API，一个实例就够。
 
-**不需要 model 分区、不需要唤醒词。** esp-sr 提供独立的纯 AEC API
-（`esp_aec.h`），只用它就够。
+固件侧（已配好，重编固件才需要动）：
+
+| 项 | 位置 |
+|---|---|
+| 组件依赖 | `ports/esp32/main/idf_component.yml` → `espressif/esp-sr: "==2.4.7"` |
+| REQUIRES | `esp32_common.cmake` 加 `espressif__esp-sr` |
+| 预编译库选择 | 板级 `sdkconfig` 的 `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`（rev1.0 必须） |
+
+Python 侧最小闭环：
 
 ```python
-import aec
+import aec, audio, audio_duplex as duplex
+from audio.es7210 import split_tdm32
+
 h = aec.create(mode=aec.FD_LOW_COST, nlp=aec.NLP_VERYAGGR, filter=4)
-frame = h.chunksize()                    # 512 samples @16kHz
-out = h.process(mic_bytes, ref_bytes)    # 消回声后的 int16 PCM
+frame = h.chunksize()               # 每帧样本数，由库决定，不能自己定
+out = h.process(bytes(mic_i16), bytes(ref_i16))   # 返回 int16 PCM bytes
 h.destroy()
 ```
 
-- mic = MIC1（真实麦，拾到喇叭回声），ref = MIC3（AEC 回采，接 ES8311 OUT）
-- AEC 固定 **16kHz**，双工 I2S 的 24kHz 数据要先降采样
-- 实机结果：mic peak 6721 / ref 3862 / **out 1182**（压到 17.6%）
+| 参数 | 取值 | 怎么选 |
+|---|---|---|
+| `mode` | `FD_LOW_COST` / `FD_HIGH_PERF` / `SR_LOW_COST` / `SR_HIGH_PERF` | 手持/低功耗用 `FD_LOW_COST`；算力富余再上 HIGH_PERF |
+| `nlp` | `NLP_NORMAL` / `NLP_AGGR` / `NLP_VERYAGGR` | 非线性抑制档位，越大残留回声越少、近端语音越容易受损；小房间小音量从 `AGGR` 起调 |
+| `filter` | 整数（默认 4） | 滤波器长度档，越大压得越狠、延迟与算力越高 |
 
-一键验证：`import aectest; aectest.run(10)`
+**四条硬性要求**：
 
-**构建依赖**（CI 已配好）：
-- `ports/esp32/main/idf_component.yml` 加 `espressif/esp-sr: "==2.4.7"`
-- `esp32_common.cmake` 的 REQUIRES 加 `espressif__esp-sr`
-- 板级 sdkconfig 设 `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`（rev1.0 选对预编译库）
-- 组件管理器自动拉 esp-dl / dl_fft / cjson；无 model 分区只打警告，不影响纯 AEC
+1. **AEC 固定 16 kHz**。I2S 跑 24 kHz，必须重采样：24k→16k 用整数抽取（每 3 个取第 0、2 个）。
+   浮点插值太慢，实测每块处理比播放还慢，采不到数据。
+2. **mic = MIC1，ref = MIC3**。ref 必须是被播放信号本身（经 ES8311 输出回采），
+   不是"另一个麦克风"。ref 拿错 → 完全压不下去。
+3. **每帧长度用 `h.chunksize()`**，攒够整帧再 `process()`，不足一帧会返回空。
+4. **`duplex.write()` 阻塞**：喂 10 ms 的 tone，100 ms 会把循环占满，
+   录音只采到 2.7%。
 
-**测试脚本关键点**：
-- `duplex.write()` 是阻塞的，tone 用 10ms（100ms 会占满循环，录音只采到 2.7%）
-- MicroPython `array` 不支持 `del arr[:n]`，用切片重组
-- 重采样用整数抽取（3 取 2），浮点插值太慢
+实测（4 秒，500 Hz 正弦播放中）：MIC1 peak 6721 / ref 3862 / **out 1182（17.6%）**。
+判据：`out_peak < mic_peak * 0.5` 就算通过。一键验证：`import aectest; aectest.run(4)`。
 
----
-
-## 5. 踩过的坑（全部实机验证过，务必先读）
+### 4.6 音频故障速查
 
 | 现象 | 根因 | 对策 |
 |---|---|---|
-| 屏初始化成功但全黑 | **背光是低电平有效**（BSP 用 LEDC `output_invert=1`） | `backlight` 内部已按反相处理，勿按"高电平亮"改 |
-| C 代码编译报 ROM 压缩失败 | 字符串字面量含非 ASCII | **注释可中文，字符串必须纯 ASCII** |
-| 连续 `draw_bitmap` 第 2 次起失败 `0x103` | DPI 驱动开了 `use_dma2d`，每次拷贝前零超时拿信号量 | 已封装 `dsi_draw_bitmap_sync()`（1ms 重试，上限 200ms） |
-| `MP_QSTR_xxx undeclared` | qstr 提取器的预处理**不带** CMake INTERFACE 注入的宏，`#ifdef` 里的 `MP_QSTR_*` 收集不到 | 所有 `MP_QSTR_*` 必须出现在无条件编译的源码里 |
-| LVGL 绑定编译报 `mp_obj_int_to_bytes_impl` 未声明 | MicroPython 1.29 删了该函数，替代品参数顺序不同 | CI 里 patch `gen_mpy.py` 生成模板（`lv_mp.c` 会被编译两次，源文件级属性覆盖不全） |
-| `bytearray * int` 报 TypeError | **MicroPython 不支持**（CPython 支持） | 用 `bytes * int`；host 侧测试发现不了这类差异 |
-| I2C 扫到 `0x5D`，驱动却在 `0x14` 失败 | 触摸驱动被创建两次，第二次复位改了地址 | 用 `indev.get_touch()` 复用 |
-| 运行中触摸抛 `ENODEV` 打断主循环 | 地址漂移 + 异常穿透进 LVGL 的 C 侧 | 驱动层 `_recover()` 重探地址；回调层兜住异常 |
-| `esptool image-info` 报 `Flash mode: DIO` | **正常现象**：IDF 让 esptool 用 DIO 烧 bootloader，bootloader 自己升 quad | 判断 flash 频率看最终 `sdkconfig` 的 `CONFIG_ESPTOOLPY_FLASHFREQ` |
-| 80 MHz flash 配不上 | `FLASHFREQ_80M` 带 `depends on !ESP32P4_REV_MIN_0`，PRE_REV3 变体设了 `REV_MIN_0=y` | `sdkconfig.board` 里抬到 `REV_MIN_1`（本板 rev1.0） |
-| `USER_C_MODULES="a;b"` 构建崩 | Makefile 里 `-DUSER_C_MODULES=${...}` 未加引号，分号被 shell 当命令分隔符 | 只传 `cmodules/` 一个目录，由入口 cmake 汇总 |
-| `active(True)` 后立刻 `scan()` 返回 0 个 AP | hosted 链路尚未建好 | 等 1–2 秒再扫（`net.scan()` 已内置） |
-| 开机第 4 秒 WiFi 状态是 `STAT_IDLE` | C6 从断电到可用要十几秒（自身启动 + 建链 + WPA 握手） | 用 `net.wait_connected()`，不要在开机瞬间判断 |
-| I2S 时钟全对（MCLK 12M / BCLK 768k / LRCK 24k）但完全无声 | **DAC32 写成了 0x00，即 -95.5 dB 静音**；误以为 0x00 是 0 dB | 0 dB 应写 **0xBF**；`init()` 已显式设置，勿用旧注释推断 |
-| mute 有"哒"声但播放无声 | 直流跳变绕过音量控制，证明 I2C / PA / 模拟侧均正常 | 故障域收敛到 codec 寄存器配置，不要再去查 I2S 波形 |
-| `I2S(...)` 建第二个实例把第一个干掉 | MicroPython 按 i2s_id 存单例 | 收发分时用；同时播放+录音必须另走 C 模块 |
-| 录音四路拆出来「麦静音、悬空脚有信号」 | 32bit 容器 MSB 左对齐，高 16 位才是 slot0 | `split_tdm32()` 用 `w >> 16` 取偶数 slot |
-| `machine.I2S` 没有 `read()` / `array.frombytes()` | MicroPython 只有 `readinto(buf)`；`array` 无 `frombytes` | 预分配 `bytearray`，用 `struct.unpack_from` 拆包 |
-| 默认 stereo 录音拿不到 MIC3 回采 | REG12=00 时 ADC34 走 SDOUT2，本板没接 | 设 REG12=0x02（TDM I2S），四路都从 SDOUT1 出 |
-| 播放+录音无法同时开 | `machine.I2S` 同 id 单例 | 用 `audio_duplex` C 模块建双 handle |
-| 双工 `readinto()` 永久阻塞 | master 模式下 TDM 的 `bclk_div` 不生效，RX BCLK 与 std TX 冲突 | TX/RX 都改 std 32bit stereo（64bit/frame 等价 4slot TDM） |
-| C 模块报 `unknown type name 'STATIC'` | `STATIC` 是 MicroPython 内部宏，USER_C_MODULES 构建环境没定义 | 自研模块一律用 `static`（照 dsi_panel） |
-| `i2s_channel_del` 报未定义 | IDF 5.x 的 API 名是 `i2s_del_channel` | std/tdm 两种 mode 都用 `i2s_del_channel` |
-| esp-sr 组件报 `unknown name` | 组件清单写在项目根被忽略，实际在 `ports/esp32/main/idf_component.yml` | 在该文件的 `dependencies:` 下追加 `espressif/esp-sr: "==2.4.7"` |
-| 自定义对象类型报 `no member named 'locals_dict'` | MicroPython 1.29 改用 slot 索引布局 | 用 `MP_DEFINE_CONST_OBJ_TYPE(...)` 宏，不要手写结构体 |
-| 自研 C 模块报 `unknown type name 'STATIC'` | `STATIC` 是 MP 内部宏，USER_C_MODULES 环境没定义 | 一律用 `static` |
-| `print(lv_obj)` / `dir(lv_obj)` 直接 panic | LVGL 绑定在 MP 1.29 上的成员/打印槽缺陷，访问的是坏 qstr（MTVAL `0x0001xxxx`） | **不要打印、不要 `dir()` 任何 lv 对象**；只按已知 API 名调用（`set_pos/set_size/set_style_*`） |
-| 圆屏上四角标定点点不到 | 800×800 是**圆形可视区**，四角不在屏内 | 标定点放在半径 ≤350 内（上/右/下/左+中心） |
+| 完全无声，时钟都对 | DAC32 音量写了 `0x00`（-95.5 dB 静音） | 写 `0xBF`；`init()` 已代做 |
+| mute 有"哒"声但没声音 | 直流跳变绕过音量控制 | 说明 I2C/PA/模拟侧正常，故障域收在 codec 寄存器 |
+| 采样率对不上 | 漏了 `mclk_multiple=512` 或 MCLK 引脚不是 13 | 固件补丁固定，Python 不传 |
+| `readinto()` 永久阻塞 | TX/RX 时钟模式不一致（TDM vs std） | 双工一律走 `audio_duplex` 的 std 32bit |
+| 录音四路错位（麦静音、悬空脚有声） | 32bit 拆包取错半字 | 用 `split_tdm32()`，高 16 位 = slot0 |
+| 播放+录音建第二个 `I2S` 后第一个失灵 | 同 id 单例 | 分时用，或 `audio_duplex` |
 
 ---
 
-## 6. 已知缺口（后续要实现）
+## 5. WiFi
 
-### 6.1 电源管理（用户要求写进文档，暂不排期）
+```python
+import net
+net.available()                     # 固件是否编入 WiFi
+net.scan()                          # 内置先等 2s（hosted 链路未建好会返回 0 个 AP）
+net.connect("SSID", "PASS", timeout=15)
+net.wait_connected(timeout_s=15)    # 需要联网的业务一律用这个
+net.info()                          # {mac, status, connected, ifconfig, rssi}
+net.check_internet()                # 最小 HTTP，验证 DNS+TCP 真通
+```
 
-当前只做了**读取电源键电平**（`main.check_power_key()`）。真正的电源控制缺失：
+**C6 从断电到可用要十几秒**（自身启动 + hosted 建链 + WPA 握手）。
+开机第 4 秒仍是 `STAT_IDLE`。**不要在开机瞬间判断联网状态**，更不要 `sleep` 死等，
+用 `wait_connected()` 或把联网逻辑放到后台循环里延迟执行。
 
-| 项 | 引脚 | 说明 |
+---
+
+## 6. 电源管理（手持设备）
+
+### 6.1 引脚定义
+
+| 信号 | GPIO | 极性 | 用途 |
+|---|---|---|---|
+| **自锁 CTRL** | **46** | 高 = 保持供电，低 = 断电 | 开机后必须尽快拉高，否则松手整板掉电 |
+| **电源键 KEY** | **49** | 低有效（上拉输入） | 长按关机、短按亮灭屏 |
+| 背光 | 26 | 低有效（内部已反相） | 关机前先 `backlight(0)` |
+
+`board_config.POWER = {"ctrl": 46, "key": 49, "key_active_low": True}`。
+
+### 6.2 两个时序（照这个顺序做，反了会掉电/丢状态）
+
+**开机自锁**
+
+1. 上电（按键按下供电）
+2. **立即** `Pin(46, Pin.OUT, value=1)` —— 迟了就是"松手黑屏"
+3. 再做面板/LVGL 初始化（耗时长的都放在自锁之后）
+
+**关机**
+
+1. 检测到长按（建议 1.5–3 s，带消抖）
+2. `display.brightness(0)` → 停音频 → 存参数到文件
+3. `Pin(46).value(0)` 断电
+
+### 6.3 现状与骨架
+
+**当前只实现了"读电源键电平"**（`main.check_power_key()`），自锁与关机未实现。
+Python 足够，不需要 C 模块：
+
+```python
+from machine import Pin
+import board_config as cfg
+import time
+
+hold = Pin(cfg.POWER["ctrl"], Pin.OUT, value=1)   # 开机第一步：自锁
+key = Pin(cfg.POWER["key"], Pin.IN, Pin.PULL_UP)
+
+def pressed():
+    return key.value() == 0
+
+def wait_long_press(ms=2000):
+    if not pressed():
+        return False
+    t0 = time.ticks_ms()
+    while pressed():
+        if time.ticks_diff(time.ticks_ms(), t0) >= ms:
+            return True
+        time.sleep_ms(20)
+    return False
+```
+
+风险提示：自锁一旦拉低就无法软件恢复，调试阶段建议先只做"读键"，
+把关机逻辑放到最后接；开发时用 USB 供电可避免掉电。
+
+---
+
+## 7. RTC / 充电
+
+```python
+import rtc, power
+dev = rtc.create(cfg.RTC, i2c_aux)      # BQ32002 @0x68
+dev.read()                              # (year, mon, day, hour, min, sec, week)
+dev.valid() / dev.diagnose()
+
+chg = power.create(cfg.CHARGER, i2c_aux)  # IP2369 @0x75
+chg.status()                             # {voltage, percent, percent_avg, charging, full}
+```
+
+两块芯片**本板未装配**（`board_config` 里 `installed: False`），驱动就绪，
+焊上后把 `installed` 改 `True` 即生效。辅助 I2C 用 `I2C_BUS_AUX`（SCL=31/SDA=30）。
+
+---
+
+## 8. 测试工具与读数
+
+`main.py` 的 `MODE` 一行切换：
+
+| MODE | 作用 | 屏幕 | 串口 |
+|---|---|---|---|
+| `selftest` | 板级自检 + 心跳 | 触摸测试界面 | 全量自检报告 |
+| `fps` | 三种刷新场景耗时 | 无 | `[A]/[B]/[C]` 行 |
+| `mem` | 控件数 → 堆占用 | 控件网格 | 每 50 个一行 |
+| `stress` | 控件压力测试 | HUD：计数 + free + 进度条 | 每批一行，崩前最后一行是极限 |
+| `touch` | 五点标定 | 靶心 + 序号 | 原始坐标、系数、残差 |
+| `touchview` | 触摸回显 | 十字跟随手指 | `screen(x,y) raw(x,y)` |
+| `icons` | 图标刷新演示 | 5×5 图标网格 + fps | 每 2 秒 fps |
+
+直接调用也行：
+
+```python
+import bench;    bench.fps(); bench.mem(step=50, steps=8); bench.stress(batch=20, limit=600)
+import touchcal; touchcal.run(); touchcal.echo()
+import demo_icons; demo_icons.run()          # run(fps_limit=30) 走 LVGL 原生 33ms 节奏
+```
+
+**串口交互**：设备进 REPL 前先发 `Ctrl-C`；不要用 `mpremote exec`（会重复软复位，
+`main.py` 又跑起来）。
+
+---
+
+## 9. 踩坑总表
+
+### 9.1 C 模块 / 固件构建
+
+| 现象 | 根因 | 对策 |
 |---|---|---|
-| 自锁 | CTRL = **GPIO46** | 拉高保持供电；松开按键后必须尽快拉高，否则整板掉电 |
-| 电源键 | KEY = **GPIO49**，低有效 | 用于长按关机 |
-| 关机 | — | 先 `backlight(0)`、可选保存状态，再拉低 GPIO46 断电 |
+| `unknown type name 'STATIC'` | `STATIC` 是 MP 内部宏，USER_C_MODULES 环境没定义 | 自研模块一律 `static` |
+| `no member named 'locals_dict'` | MP 1.29 改了 slot 布局 | 用 `MP_DEFINE_CONST_OBJ_TYPE(...)`，别手写结构体 |
+| `MP_QSTR_xxx undeclared` | qstr 提取器的预处理不带 CMake INTERFACE 的宏 | `MP_QSTR_*` 必须出现在无条件编译的源码里 |
+| ROM 压缩失败 | 字符串字面量含非 ASCII | 注释可中文，字符串必须纯 ASCII |
+| `USER_C_MODULES="a;b"` 崩 | Makefile 未加引号，分号被 shell 拆开 | 只传 `cmodules/` 一个目录 |
+| `mp_obj_int_to_bytes_impl` 未声明 | MP 1.29 删了该函数 | CI 里 patch `gen_mpy.py` 模板 |
+| 组件 `unknown name` | 清单写错位置 | 在 `ports/esp32/main/idf_component.yml` 的 `dependencies:` 下 |
+| 连续 `draw_bitmap` 第二次失败 `0x103` | DPI 开了 `use_dma2d`，拷贝前零超时拿信号量 | 已封装 `dsi_draw_bitmap_sync()` |
 
-参考实现：`referCode/main/main.c` 的 `power_control_init()` /
-`power_enable_self_hold()` / `power_shutdown()`。
+### 9.2 显示 / LVGL
 
-> 这部分用 Python 就能做（`machine.Pin`），不需要 C 模块。
+| 现象 | 根因 | 对策 |
+|---|---|---|
+| 屏初始化成功但全黑 | 背光**低电平有效** | `backlight()` 已反相，别按"高电平亮"改 |
+| `print(lv_obj)` / `dir(lv_obj)` 直接 panic | 绑定在 MP 1.29 的成员/打印槽缺陷（MTVAL `0x0001xxxx`） | 不打印、不枚举 lv 对象 |
+| 界面卡住不动 | 主循环没调 `tick()` | 每轮 `display.tick()` |
+| 全屏动画只有 ~37 fps | flush 带宽，80 行 × 10 块同步刷 | 改局部刷新，别整屏重画 |
+| 大量控件以为会崩 | 误判，实测 600 个正常 | 内存不是瓶颈，看 §9.2 第二条 |
 
-### 6.2 音频
+### 9.3 触摸
+
+| 现象 | 根因 | 对策 |
+|---|---|---|
+| I2C 扫到 0x5D，驱动在 0x14 失败 | 驱动被建两次，复位改了地址 | `indev.get_touch()` 复用 |
+| 运行中抛 `ENODEV` 打断主循环 | 地址漂移 + 异常穿透进 LVGL | 驱动 `_recover()` + 回调兜异常 |
+| 点击位置整体偏移 | 原始坐标 ≠ 屏幕坐标 | `touchcal.run()` 标定 |
+| 圆屏四角点不到 | 800×800 是圆形可视区 | 交互元素放半径 ≤350 内 |
+| 读到满屏 `(799,799)` | 触点数为 0/>5 时没丢弃残留寄存器 | 判 `n == 0 or n > 5` 后清标志 |
+
+### 9.4 音频 / WiFi
+
+| 现象 | 根因 | 对策 |
+|---|---|---|
+| 静音但时钟正常 | 音量寄存器 `0x00` | 写 `0xBF` |
+| `I2S` 第二实例把第一个干掉 | 同 `i2s_id` 单例 | 分时 / `audio_duplex` |
+| 双工 `readinto()` 永久阻塞 | master 下 TDM 的 `bclk_div` 不生效 | TX/RX 都改 std 32bit |
+| AEC 压不下去 | ref 通道拿错，或没用 16 kHz | ref = MIC3，24k→16k 整数抽取 |
+| `active(True)` 后 `scan()` 得 0 个 AP | hosted 链路未建好 | 等 1–2 s（`net.scan()` 内置） |
+| 开机 WiFi 一直 IDLE | C6 启动要十几秒 | `net.wait_connected()` |
+| `bytearray * int` TypeError | MP 不支持 | 用 `bytes * int` |
+| `array.frombytes` 不存在 | MP 的 array 无此方法 | `struct.unpack_from` 逐项拆 |
+| `machine.I2S` 没有 `read()` | 只有 `readinto(buf)` | 预分配 `bytearray` |
+
+---
+
+## 10. 未完成 / 下一步
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| ES8311 播放 | ✅ 已完成 | 纯 Python 寄存器序列（不是早先设想的 C 模块），500 Hz 正弦实机通过。好处是改参数不用重编固件；代价是 PCM 搬移经过 Python 层，大 buffer 流式播放时 CPU 占用待测 |
-| ES7210 录音 | ✅ 已完成 | 对齐小智四麦 TDM 配置，32bit stereo 收 TDM，四路拆分实机通过（见 §4.6） |
-| 音频数据通路 | 播放已定 | `tone()` 一次性生成 bytes 喂 `i2s.write()`；长音频的流式喂法待定 |
-| **全双工 I2S** | ✅ 已完成（C 模块） | `audio_duplex`：同一 channel 建 tx(std)+rx(tdm4) 双 handle，绕开 `machine.I2S` 单例。见 §4.7 |
-| AEC 回声消除（esp-sr 纯 AEC） | ✅ 实机（回声压到 17.6%） | `aec` C 模块（见 §4.8）；不需要 model 分区 / 唤醒词 |
-| 唤醒词 / 完整 AFE | 不做 | 用户明确只要 AEC |
-
-### 6.3 其他
-
-| 项 | 说明 |
-|---|---|
-| 触摸坐标标定 | ✅ 已完成：五点仿射，残差 3.9 px / 复验 10.8 px，见 §4.3 |
-| 换屏能力 | 把 197 条 init 表从 C 抽到 Python，C 层只提供"发任意 DCS 序列"。**光搬时序换不了屏，init 序列才是关键** |
-| 帧率基线 | ✅ 已测：全屏 26.95 ms/帧（37 fps），300×300 局部 5.86 ms，见 §6.5 |
-| 长稳测试 | 关注 `gc.mem_free()` 与 LVGL 内存是否随 flush 重试、indev 轮询而缓慢下降 |
-
-### 6.4 剩余工作清单
-
-按优先级排列。**平台已可用，下面是增强项，不是阻塞项。**
-
-#### P0 — 平台收尾
-
-| # | 任务 | 状态 | 验收标准 |
-|---|---|---|---|
-| 1 | 本指导书定稿 | ✅ 本次完成 | 能力表、用法、踩坑、清单与实机一致 |
-| 2 | 音频修复归档 | ✅ 本次完成 | `es8311.py` 音量换算修正；设备 `main.py` 已恢复自检入口 |
-| 3 | 源码入库 | 待做 | 提交音量修复 + 文档更新，push 到 `GitHubJackLiu/esp32p4-micropython` |
-
-#### P1 — 能力补全
-
-| # | 任务 | 状态 | 验收标准 | 备注 |
-|---|---|---|---|---|
-| 4 | ES7210 录音驱动 | ✅ 本次完成 | 四路 TDM 拆分实机通过，`audiorec.run()` 可复验 | 对齐小智配置；与播放**分时**用（同 id 单例） |
-| 5 | AEC 回声消除 | ✅ 本次完成 | echo 压制到 17.6%，`aectest.run()` 可复验 | `audio_duplex` + `aec` 两模块；见 §4.7/§4.8 |
-| 5b | 唤醒词 / 完整 AFE | 不做 | — | 用户只要 AEC |
-| 6 | 触摸坐标标定 | ✅ 已完成 | 5 点残差 3.9 px，3 点复验 10.8 px | `touchcal.run()` 可复标；系数在 `/touch_calib.json` |
-| 7 | 音频播放并入自检 | 可选 | `main.py` 加 `check_audio()`，开机自检可听 250ms 正弦 | 现在自检流程**不含音频**，靠 `import audioloop` 单独测 |
-
-#### P2 — 质量与优化（有具体项目需求时再做）
-
-| # | 任务 | 验收标准 |
-|---|---|---|
-| 8 | 帧率基线 | ✅ 已测（见 §6.5）：全屏 37 fps，局部 171 fps；瓶颈是 flush 带宽不是渲染 |
-| 9 | 长稳测试 | 连续运行 24h，`gc.mem_free()` 无明显下降，无 LVGL 崩溃 |
-| 10 | 换屏能力 | 197 条 init 表从 C 抽到 Python，C 层只留「发任意 DCS 序列」 |
-| 11 | 音频流式播放 | 长音频不一次性占用大 buffer，CPU 占用可接受 |
-
-#### 明确不做（用户已定）
-
-| 项 | 决定 |
-|---|---|
-| RS485、TF 卡 | 平台层不实现，需要时按 `board_config` 引脚自行接 |
-| UI / 界面重写 | 不做，只提供 LVGL 画布 |
-| frozen 模块、deploy 增量、CI Release | 不做；平台阶段要的是「改完就 deploy」 |
-| ccache | ✅ 已保留，C 模块迭代必需 |
-| 电源自锁 / 长按关机 | 只写文档约定（§6.1），不排期 |
-
----
-
-### 6.5 性能与容量基线（实测 2026-11-30）
-
-工具：`src/bench.py`，`main.py` 的 `MODE` 切到 `fps` / `mem` / `stress` 即可跑。
-
-| 场景 | 耗时 | 折算 |
-|---|---|---|
-| 全屏纯色刷新（800×800，1.28 MB） | 26.95 ms/帧 | **37 fps**，47.5 MB/s |
-| 300×300 方块移动（局部刷新） | 5.86 ms/帧 | 171 fps |
-| 文字移动（含字形渲染） | 1.02 ms/帧 | — |
-| 控件内存 | 约 1.35 KB/个（button+label） | 600 个未崩，峰值 540 KB |
-
-**结论与用法约束**：
-
-- 瓶颈在 **flush 带宽**（80 行缓冲 × 10 块同步刷），不是渲染。全屏动画上限约 37 fps；
-  界面设计尽量局部刷新（移动小控件、局部 `invalidate_area`），能拿到 100 fps 以上。
-- LVGL 内存走 **MicroPython 堆**（`lv_conf.h` 的 `LV_USE_STDLIB_MICROPYTHON`），
-  不是 64 KB 内置池。`LV_MEM_SIZE` 与本板无关，**不要往那方向调**。
-- 堆 31 MB，控件数量不是瓶颈；**崩溃与控件数量无关**（600 个实测通过）。
-  真正的崩溃源是 `print/dir` lv 对象，见 §5。
-- 全屏动画若有 60 fps 硬需求，下一档手段是双缓冲 / DMA 分块异步 flush（P2，未做）。
-
----
-
-## 7. 常用命令速查
-
-```bash
-# 云端编译（Actions → build-firmware → Run workflow）
-#   参数：mp_ref=v1.29.0  board=ESP32_P4_WS34  variant=PRE_REV3_C6_WIFI  with_lvgl=yes
-
-# 本地烧录（产物从 Actions artifact 下载）
-python tools/flash.py --flash --port COM3 --firmware firmware.bin
-
-# 只读芯片信息
-python tools/flash.py --info --port COM3
-
-# 列串口（自动排除虚拟串口）
-python tools/flash.py --list
-
-# 部署应用（同步 src/ 到设备）
-python tools/deploy.py --port COM3             # 同步后复位
-python tools/deploy.py --port COM3 --no-reset  # 不动设备状态
-
-# 进 REPL
-mpremote connect COM3 repl
-```
-
----
-
-## 8. 需要时再补的内容
-
-- ES7210 寄存器序列与调音参数（ES8311 播放侧已固化，见 §4.5）
-- 各外设的功耗实测（电池供电项目需要）
-- 触摸标定后的系数表
+| 双缓冲 / 分块异步 flush | 未做 | 只在全屏 60 fps 有硬需求时上；当前 37 fps |
+| 长稳 24h | 未做 | 观察 `gc.mem_free()` 与 LVGL 是否缓慢下降 |
+| 电源自锁 / 长按关机 | 未做 | 骨架见 §6.3，接之前先确认不会把自己锁死断电 |
+| 音频流式播放 | 未做 | 长音频按 10–20 ms 分块 `write()` |
+| 换屏能力（init 表抽到 Python） | 未做 | 见 §2.5 |
+| RTC / 充电实测 | 待硬件 | 驱动就绪，板未装配 |
+| 官方 LVGL demo | 不可用 | `lv_conf.h` 里 `LV_USE_DEMO_*` 全 0，且 demo 是 C 函数未进绑定 |

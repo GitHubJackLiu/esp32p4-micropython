@@ -8,7 +8,8 @@
 
 板卡：**Waveshare ESP32-P4-WIFI6-Touch-LCD（3.4″ 800×800，JD9365）**，芯片 rev 1.0，32 MB Flash。
 
-> 📖 **新项目接入请先读 [`docs/DEVGUIDE.md`](docs/DEVGUIDE.md)**（开发指导书，编写中）。
+> 📖 **写应用先读 [`docs/DEVGUIDE.md`](docs/DEVGUIDE.md)**（Python 层开发参考：
+> 显示/LVGL、触摸与标定、音频与 AEC、WiFi、电源引脚、测试工具）。
 > 本文档偏记录「为什么这样做」，指导书偏「怎么用」。
 
 ## 现状
