@@ -33,6 +33,7 @@ else()
 endif()
 
 include(${CMAKE_CURRENT_LIST_DIR}/dsi_panel/micropython.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/audio_duplex/micropython.cmake)
 
 if(DSI_PANEL_WITH_LVGL)
     # 默认 LV_CONF_PATH 由 mkrules_usermod.cmake 指向绑定自带的 lv_conf.h

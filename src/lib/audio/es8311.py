@@ -68,6 +68,9 @@ REG_GP45 = 0x45
 #   22.05 kHz+ 11.2896 MHz= 512 倍
 CLK_TABLE = {
     (24000, 12288000): (2, 1, 1, 1, 0x00, 0x00, 0xFF, 4, 0x10, 0x10),
+    # 双工模块 audio_duplex 用 mclk_multiple=256（6.144MHz @24k），
+    # 官方 coeff_div 有这一档，仅 DAC 侧用到（ADC 关闭）。
+    (24000, 6144000): (1, 1, 1, 1, 0x00, 0x00, 0xFF, 4, 0x10, 0x10),
     (22050, 5644800): (1, 1, 1, 1, 0x00, 0x00, 0xFF, 4, 0x10, 0x10),
     (22050, 11289600): (2, 1, 1, 1, 0x00, 0x00, 0xFF, 4, 0x10, 0x10),
     (16000, 12288000): (3, 1, 1, 1, 0x00, 0x00, 0xFF, 4, 0x10, 0x20),
@@ -147,6 +150,10 @@ class ES8311:
                        (1 if self._pa_reverted else 0))
 
     # ---------- 初始化 ----------
+
+    def init_duplex(self, rate=24000, bits=16):
+        """配合 audio_duplex C 模块（mclk_multiple=256 → 6.144MHz @24k）。"""
+        return self.init(rate=rate, bits=bits, mclk=rate * 256, use_mclk=True)
 
     def init(self, rate=24000, bits=16, mclk=None, use_mclk=True):
         """完整初始化（open + 采样率 + 格式 + 启动 + 打开 PA）。
