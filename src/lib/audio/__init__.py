@@ -30,10 +30,11 @@
     i2s.write(audio.tone(1000, 500))
 """
 
-from . import es8311
+from . import es8311, es7210
 
 CODECS = {
     "es8311": es8311.ES8311,
+    "es7210": es7210.ES7210,
 }
 
 
@@ -81,6 +82,19 @@ def i2s_rx(rate=24000, ibuf=8192, bits=16):
     return I2S(a["id"], sck=Pin(a["bclk"]), ws=Pin(a["lrck"]),
                sd=Pin(a["din"]), mode=I2S.RX, bits=bits,
                format=I2S.STEREO, rate=rate, ibuf=ibuf)
+
+
+def i2s_rx_tdm(rate=24000, ibuf=16384):
+    """接收 ES7210 的 4-slot TDM 数据（用 32bit stereo 骗过 std 驱动）。
+
+    TDM 4 slot × 16bit = 64 bit/frame，与 std stereo 2 × 32bit 物理等价。
+    读回的 bytes 交给 es7210.split_tdm32() 拆成 4 路 int16：
+        frames[0] = MIC1（真实麦 1）
+        frames[1] = MIC3（AEC 回采，接 ES8311 OUT）
+        frames[2] = MIC2（真实麦 2）
+        frames[3] = MIC4（悬空）
+    """
+    return i2s_rx(rate=rate, ibuf=ibuf, bits=32)
 
 
 # ---------------------------------------------------------------

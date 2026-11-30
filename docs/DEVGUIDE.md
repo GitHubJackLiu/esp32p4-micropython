@@ -48,7 +48,8 @@
 | RTC BQ32002 | ⚠️ 驱动就绪，硬件未装 | `rtc/` |
 | 充电 IP2369 | ⚠️ 驱动就绪，硬件未装 | `power/` |
 | 音频播放（ES8311 DAC） | ✅ 实机（500Hz 正弦验证通过） | `audio/`（见 §4.5） |
-| 音频录音（ES7210 ADC） | ❌ 未实现 | 见 §6.2 |
+| 音频录音（ES7210 ADC） | ✅ 实机（TDM 四路拆分验证通过） | `audio/es7210.py`（见 §4.6） |
+| AEC 实时回采 | ⚠️ 硬件通，Python 层做不到同时收发 | 见 §6.2 |
 | 电源自锁 / 关机 | 📝 仅文档约定，不排期 | 见 §6.1 |
 
 ---
@@ -190,6 +191,43 @@ i2s.write(audio.tone(500, 250, amp=0.5))   # 500Hz / 250ms 正弦
 > 说明 I2S 数据 / DAC / 模拟输出 / PA 全正常，问题只在 MCLK。
 > 设备上的 `audioloop.py` 是现成的持续播放脚本，直接 `import audioloop`。
 
+### 4.6 录音（`audio/es7210.py`，对齐小智 box_audio_codec）
+
+硬件接线（本板实测确认）：
+
+| ES7210 输入 | 实际接什么 |
+|---|---|
+| MIC1 | 真实麦 1 |
+| MIC2 | 真实麦 2 |
+| MIC3 | AEC 回采：RC 网络接 ES8311 OUTN/OUTP |
+| MIC4 | 悬空 |
+
+```python
+import audio, board_config as cfg
+from machine import I2C, Pin
+from audio.es7210 import ES7210
+
+b = cfg.I2C_BUS[0]
+i2c = I2C(b["id"], scl=Pin(b["scl"]), sda=Pin(b["sda"]))
+codec = ES7210(i2c).init()          # 四麦全开 + TDM I2S 输出
+
+rx = audio.i2s_rx_tdm()             # 32bit stereo 骗过 std 驱动收 TDM
+raw = bytearray(64 * 8)
+n = rx.readinto(raw)
+frames = split_tdm32(raw[:n])       # [mic1, mic3_ref, mic2, mic4]
+```
+
+设备上一键验证：`import audiorec; audiorec.run(3)`（打印四路 peak/RMS）。
+实测安静环境：mic1/mic2 有环境声，mic3/mic4 接近静音——接线正确。
+
+**为什么必须 TDM**：REG12 `SDOUT_MODE=00`（默认）时 ADC12→SDOUT1、
+ADC34→SDOUT2。本板 DIN 只接 SDOUT1，默认模式下 MIC3 回采物理上到不了 P4。
+设 `SDOUT_MODE=10`（TDM I2S）后四路都从 SDOUT1 出。
+
+**TDM slot 顺序**：`MIC1, MIC3, MIC2, MIC4`（小智源码注释 + datasheet Fig 2e）。
+32bit stereo 容器是 MSB 左对齐：**高 16 位 = slot0，低 16 位 = slot1**——
+逐字节拆的时候别搞反，反了会看到"麦静音、悬空脚有信号"。
+
 ---
 
 ## 5. 踩过的坑（全部实机验证过，务必先读）
@@ -212,6 +250,9 @@ i2s.write(audio.tone(500, 250, amp=0.5))   # 500Hz / 250ms 正弦
 | I2S 时钟全对（MCLK 12M / BCLK 768k / LRCK 24k）但完全无声 | **DAC32 写成了 0x00，即 -95.5 dB 静音**；误以为 0x00 是 0 dB | 0 dB 应写 **0xBF**；`init()` 已显式设置，勿用旧注释推断 |
 | mute 有"哒"声但播放无声 | 直流跳变绕过音量控制，证明 I2C / PA / 模拟侧均正常 | 故障域收敛到 codec 寄存器配置，不要再去查 I2S 波形 |
 | `I2S(...)` 建第二个实例把第一个干掉 | MicroPython 按 i2s_id 存单例 | 收发分时用；同时播放+录音必须另走 C 模块 |
+| 录音四路拆出来「麦静音、悬空脚有信号」 | 32bit 容器 MSB 左对齐，高 16 位才是 slot0 | `split_tdm32()` 用 `w >> 16` 取偶数 slot |
+| `machine.I2S` 没有 `read()` / `array.frombytes()` | MicroPython 只有 `readinto(buf)`；`array` 无 `frombytes` | 预分配 `bytearray`，用 `struct.unpack_from` 拆包 |
+| 默认 stereo 录音拿不到 MIC3 回采 | REG12=00 时 ADC34 走 SDOUT2，本板没接 | 设 REG12=0x02（TDM I2S），四路都从 SDOUT1 出 |
 
 ---
 
@@ -237,9 +278,10 @@ i2s.write(audio.tone(500, 250, amp=0.5))   # 500Hz / 250ms 正弦
 | 项 | 状态 | 说明 |
 |---|---|---|
 | ES8311 播放 | ✅ 已完成 | 纯 Python 寄存器序列（不是早先设想的 C 模块），500 Hz 正弦实机通过。好处是改参数不用重编固件；代价是 PCM 搬移经过 Python 层，大 buffer 流式播放时 CPU 占用待测 |
-| ES7210 麦克风 | ❌ 未实现 | 原工程也没驱动它，要照 datasheet 写寄存器，工作量最大 |
+| ES7210 录音 | ✅ 已完成 | 对齐小智四麦 TDM 配置，32bit stereo 收 TDM，四路拆分实机通过（见 §4.6） |
 | 音频数据通路 | 播放已定 | `tone()` 一次性生成 bytes 喂 `i2s.write()`；长音频的流式喂法待定 |
-| AEC | ❌ 未实现 | 小智固件参考形态：1 个 Mic + 参考信号，算法走 esp-sr（C 层），不在 Python |
+| **AEC 实时回采** | ⚠️ 卡点 | 硬件链路通（MIC3 回采已验证静音基线），但 `machine.I2S` 同 id 单例，无法同时开 TX+RX。小智是同一 I2S channel 挂 tx/rx 双 handle，MicroPython 做不到。**要真做全双工 AEC 必须改 C 模块** |
+| AEC 算法（esp-sr AFE） | ❌ 未实现 | 即便解决双工，AFE 算法也得进 C 模块，Python 层跑不动 |
 
 ### 6.3 其他
 
@@ -266,8 +308,8 @@ i2s.write(audio.tone(500, 250, amp=0.5))   # 500Hz / 250ms 正弦
 
 | # | 任务 | 状态 | 验收标准 | 备注 |
 |---|---|---|---|---|
-| 4 | ES7210 录音驱动 | 未开始 | I2C 扫到 0x40，配 MCLK/BCLK/LRCK 后 `i2s_rx.read()` 拿到非零 PCM | 原工程无参考，照 datasheet 写；与播放**分时**用（同 id 单例） |
-| 5 | AEC 链路 | 未开始 | 1 Mic + 参考回声，噪声下可辨识语音 | 算法走 esp-sr C 模块，别在 Python 做 |
+| 4 | ES7210 录音驱动 | ✅ 本次完成 | 四路 TDM 拆分实机通过，`audiorec.run()` 可复验 | 对齐小智配置；与播放**分时**用（同 id 单例） |
+| 5 | AEC 全双工链路 | 阻塞 | 同时播放+录音，MIC3 回采与播放信号对齐 | 需改 C 模块给 `machine.I2S` 加双工；AFE 算法走 esp-sr |
 | 6 | 触摸坐标标定 | 未开始 | 点左上角读数接近 (0,0)，右下角接近 (800,800) | 当前左上读到 (227,88)；`gt911.py` 已留 `src_width/src_height` 参数 |
 | 7 | 音频播放并入自检 | 可选 | `main.py` 加 `check_audio()`，开机自检可听 250ms 正弦 | 现在自检流程**不含音频**，靠 `import audioloop` 单独测 |
 
