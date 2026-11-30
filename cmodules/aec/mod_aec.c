@@ -156,11 +156,12 @@ static const mp_rom_map_elem_t mp_aec_locals_dict_table[] = {
 };
 static MP_DEFINE_CONST_DICT(mp_aec_locals_dict, mp_aec_locals_dict_table);
 
-static const mp_obj_type_t mp_aec_type = {
-    { &mp_type_type },
-    .name = MP_QSTR_aec,
-    .locals_dict = (mp_obj_dict_t *)&mp_aec_locals_dict,
-};
+MP_DEFINE_CONST_OBJ_TYPE(
+    mp_aec_type,
+    MP_QSTR_aec,
+    MP_TYPE_FLAG_NONE,
+    locals_dict, &mp_aec_locals_dict
+    );
 
 static const mp_rom_map_elem_t aec_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_aec) },
