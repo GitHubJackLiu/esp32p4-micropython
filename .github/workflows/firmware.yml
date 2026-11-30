@@ -163,6 +163,20 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: 开启 LVGL 压缩字体解码
+        if: inputs.with_lvgl == 'yes'
+        run: |
+          # lv_font_conv 默认输出 RLE 压缩 glyph（compression_id=1）。
+          # 绑定仓库自带的 lv_conf.h 里 LV_USE_FONT_COMPRESSED 默认 0，
+          # 此时 loader 会把压缩字节当原始 bitmap 直接渲染，
+          # 实机表现是渲染第一个汉字时 Load access fault。
+          # 这里显式打开；字节序 / 表结构与固件 LVGL 版本已核对一致。
+          F="cmodules/third_party/lv_binding_micropython/lv_conf.h"
+          sed -i 's/^#define LV_USE_FONT_COMPRESSED 0$/#define LV_USE_FONT_COMPRESSED 1/' "$F"
+          grep -n '^#define LV_USE_FONT_COMPRESSED' "$F"
+          grep -q '^#define LV_USE_FONT_COMPRESSED 1$' "$F" \
+            || { echo "[x] 开启压缩字体失败，中止"; exit 1; }
+
       - name: 给 machine_i2s.c 打 MCLK 补丁
         run: |
           # MicroPython 的 I2S 把 MCLK 硬编码为 I2S_GPIO_UNUSED，
