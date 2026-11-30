@@ -90,6 +90,25 @@ def _pick_clk(rate, mclk=None):
 
 _PRE_MULTI_CODE = {1: 0, 2: 1, 4: 2, 8: 3}
 
+# ---- 音量寄存器换算（REG_DAC32 = 0x32）----
+# 来源：esp_codec_dev/device/es8311/es8311.c 的 vol_range：
+#   min = {vol 0x00, -95.5 dB}, max = {vol 0xFF, +32.0 dB}
+# 即寄存器值越大声音越大，每步 0.5 dB。
+# 之前的 bug：误以为 0x00 == 0 dB，set_volume_db(0) 写 0x00 → 实际 -95.5 dB
+# 静音，表现就是"时钟全对、mute 有哒声、但持续播放完全无声"。
+VOL_MIN_DB = -95.5
+VOL_MAX_DB = 32.0
+VOL_UNITY_DB = 0.0        # 0 dB 对应 0xBF（191），不削波的最大档
+VOL_STEP_DB = 0.5
+VOL_MAX_CODE = 0xFF
+
+
+def _db_to_reg(db):
+    """dB → DAC32 寄存器值。钳位到 [-95.5, +32.0] dB。"""
+    db = max(VOL_MIN_DB, min(VOL_MAX_DB, float(db)))
+    code = int(round((db - VOL_MIN_DB) / VOL_STEP_DB))
+    return max(0, min(VOL_MAX_CODE, code))
+
 
 class ES8311:
     """ES8311 DAC 驱动。默认按本板参数：I2C 0x18、PA 在 GPIO53 高有效。"""
@@ -226,26 +245,34 @@ class ES8311:
         self._w(REG_GP45, 0x00)
 
         self.inited = True
+        # ES8311 复位后 DAC32 默认为 0x00（-95.5 dB 静音），必须显式给一个
+        # 可用音量，否则即使 I2S 数据、DAC、PA 全正常也听不到任何声音。
+        self.set_volume_db(VOL_UNITY_DB)
         self.pa(True)
         return self
 
     # ---------- 控制 ----------
 
     def set_volume_db(self, db):
-        """DAC 音量。ES8311 的 0x32 寄存器每步 0.5 dB，0x00 = 0 dB。"""
-        db = max(-95.5, min(0.0, float(db)))
-        reg = int(round(-db * 2)) & 0xFF
+        """DAC 音量（dB）。
+
+        DAC32 寄存器：0x00 = -95.5 dB（静音），0xFF = +32 dB，每步 0.5 dB。
+        常用：0 dB → 0xBF；-6 dB → 0xB3；-20 dB → 0x9F。
+        """
+        reg = _db_to_reg(db)
         self._w(REG_DAC32, reg)
         return reg
 
     def set_volume_pct(self, pct):
-        """0..100 映射到 -95.5..0 dB（对数感更自然，直接用 dB 线性）。"""
+        """0..100 线性映射到 -95.5..0 dB（上限 0 dB，避免 +dB 削波）。"""
         pct = max(0, min(100, int(pct)))
-        return self.set_volume_db(-95.5 + 95.5 * pct / 100.0)
+        db = VOL_MIN_DB + (VOL_UNITY_DB - VOL_MIN_DB) * pct / 100.0
+        return self.set_volume_db(db)
 
     def mute(self, on=True):
-        # REG31 bit5 = DAC mute
-        self._set_bits(REG_DAC31, 0x20, 0x20 if on else 0x00)
+        """静音开关。与 esp_codec_dev 一致：清/置 REG31 的 bit5+bit6。"""
+        v = self._r(REG_DAC31) & 0x9F
+        self._w(REG_DAC31, v | (0x60 if on else 0x00))
         self.pa(not on)
 
     def read_status(self):

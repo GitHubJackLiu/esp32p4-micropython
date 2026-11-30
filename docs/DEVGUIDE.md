@@ -1,6 +1,6 @@
 # ESP32-P4 平台开发指导书
 
-> **状态：编写中**。骨架与已验证部分已就绪，缺口在最后一章列出。
+> **状态：平台能力已验证**。硬件能力层与构建流水线可用，剩余增强项见 §6.4。
 > 最后更新：2026-11-28
 
 ---
@@ -47,8 +47,9 @@
 | 电源键读取 | ✅ 实机 | `board_config.POWER` |
 | RTC BQ32002 | ⚠️ 驱动就绪，硬件未装 | `rtc/` |
 | 充电 IP2369 | ⚠️ 驱动就绪，硬件未装 | `power/` |
-| 音频播放 / 录音 | ❌ 未实现 | 见 §6 |
-| 电源自锁 / 关机 | ❌ 未实现 | 见 §6 |
+| 音频播放（ES8311 DAC） | ✅ 实机（500Hz 正弦验证通过） | `audio/`（见 §4.5） |
+| 音频录音（ES7210 ADC） | ❌ 未实现 | 见 §6.2 |
+| 电源自锁 / 关机 | 📝 仅文档约定，不排期 | 见 §6.1 |
 
 ---
 
@@ -77,6 +78,7 @@ src/lib/             能力层（纯 Python，可热改）
   display.py         显示统一入口（面板 + LVGL + 可选触摸）
   indev.py           触摸 → LVGL 输入设备
   net.py             WiFi（C6 hosted）
+  audio/             ES8311 播放 + I2S 封装 + 测试音（见 §4.5）
   touch/             触摸驱动 + 型号分发
   rtc/  power/       RTC / 充电 IC
   boot_screen.py    几何自检图样（无 LVGL 时的兜底）
@@ -157,6 +159,37 @@ net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真�
 > 平台的 `main.py` 也是这么处理的：自检里只等 1 秒就往下走，20 秒后在心跳里
 > 做一次延迟复查并打结论，避免拖慢开机。
 
+### 4.5 音频播放（`audio/`，纯 Python）
+
+```python
+from machine import I2C, Pin
+import board_config as cfg
+import audio
+
+a = cfg.I2S_AUDIO
+b = cfg.I2C_BUS[0]
+i2c = I2C(b["id"], scl=Pin(b["scl"]), sda=Pin(b["sda"]), freq=b["freq"])
+codec = audio.create("es8311", i2c, pa_pin=a["pa_enable"])
+codec.init(rate=24000)                 # 内部已设 0 dB，开 PA
+codec.set_volume_pct(60)               # 或 set_volume_db(-6)
+
+i2s = audio.i2s_tx(rate=24000)
+i2s.write(audio.tone(500, 250, amp=0.5))   # 500Hz / 250ms 正弦
+```
+
+**三个必须记住的约束**：
+
+1. **MCLK 由固件补丁硬编码在 GPIO13，`mclk_multiple=512`** —— 24 kHz 下
+   12.288 MHz，同时命中 ES8311 与 ES7210 的系数表。Python 侧不用传 `mck`。
+2. **`machine.I2S` 同 id 不能双工** —— MicroPython 按 `i2s_id` 存单例，
+   建第二个实例会 deinit 第一个。播放和录音只能分时用；边放边录必须走 C 模块。
+3. **DAC32 音量寄存器：值越大越响** —— `0x00 = -95.5 dB（静音）`，
+   `0xBF = 0 dB`，`0xFF = +32 dB`。`init()` 会显式写 0xBF，别自己写 0x00。
+
+> 排查旁路：`codec.init(use_mclk=False)` 改从 BCLK 派生内部时钟。若此模式能出声，
+> 说明 I2S 数据 / DAC / 模拟输出 / PA 全正常，问题只在 MCLK。
+> 设备上的 `audioloop.py` 是现成的持续播放脚本，直接 `import audioloop`。
+
 ---
 
 ## 5. 踩过的坑（全部实机验证过，务必先读）
@@ -176,6 +209,9 @@ net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真�
 | `USER_C_MODULES="a;b"` 构建崩 | Makefile 里 `-DUSER_C_MODULES=${...}` 未加引号，分号被 shell 当命令分隔符 | 只传 `cmodules/` 一个目录，由入口 cmake 汇总 |
 | `active(True)` 后立刻 `scan()` 返回 0 个 AP | hosted 链路尚未建好 | 等 1–2 秒再扫（`net.scan()` 已内置） |
 | 开机第 4 秒 WiFi 状态是 `STAT_IDLE` | C6 从断电到可用要十几秒（自身启动 + 建链 + WPA 握手） | 用 `net.wait_connected()`，不要在开机瞬间判断 |
+| I2S 时钟全对（MCLK 12M / BCLK 768k / LRCK 24k）但完全无声 | **DAC32 写成了 0x00，即 -95.5 dB 静音**；误以为 0x00 是 0 dB | 0 dB 应写 **0xBF**；`init()` 已显式设置，勿用旧注释推断 |
+| mute 有"哒"声但播放无声 | 直流跳变绕过音量控制，证明 I2C / PA / 模拟侧均正常 | 故障域收敛到 codec 寄存器配置，不要再去查 I2S 波形 |
+| `I2S(...)` 建第二个实例把第一个干掉 | MicroPython 按 i2s_id 存单例 | 收发分时用；同时播放+录音必须另走 C 模块 |
 
 ---
 
@@ -198,11 +234,12 @@ net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真�
 
 ### 6.2 音频
 
-| 项 | 说明 |
-|---|---|
-| ES8311 播放 | 按既定形态做 C 模块：只暴露 `init/play/volume/mute`，控制逻辑留 Python。需把 `esp_codec_dev` 编进固件 |
-| ES7210 麦克风 | **原工程也没驱动它**，要照 datasheet 写寄存器，工作量最大 |
-| 音频数据通路 | 待定：预分配 buffer 还是流式喂 |
+| 项 | 状态 | 说明 |
+|---|---|---|
+| ES8311 播放 | ✅ 已完成 | 纯 Python 寄存器序列（不是早先设想的 C 模块），500 Hz 正弦实机通过。好处是改参数不用重编固件；代价是 PCM 搬移经过 Python 层，大 buffer 流式播放时 CPU 占用待测 |
+| ES7210 麦克风 | ❌ 未实现 | 原工程也没驱动它，要照 datasheet 写寄存器，工作量最大 |
+| 音频数据通路 | 播放已定 | `tone()` 一次性生成 bytes 喂 `i2s.write()`；长音频的流式喂法待定 |
+| AEC | ❌ 未实现 | 小智固件参考形态：1 个 Mic + 参考信号，算法走 esp-sr（C 层），不在 Python |
 
 ### 6.3 其他
 
@@ -212,6 +249,46 @@ net.check_internet()                  # 最小 HTTP 请求，验证 DNS+TCP 真�
 | 换屏能力 | 把 197 条 init 表从 C 抽到 Python，C 层只提供"发任意 DCS 序列"。**光搬时序换不了屏，init 序列才是关键** |
 | 帧率基线 | 800×800 全屏 1.28 MB，需实测 fps 才能判断要不要双缓冲/局部刷新优化 |
 | 长稳测试 | 关注 `gc.mem_free()` 与 LVGL 内存是否随 flush 重试、indev 轮询而缓慢下降 |
+
+### 6.4 剩余工作清单
+
+按优先级排列。**平台已可用，下面是增强项，不是阻塞项。**
+
+#### P0 — 平台收尾
+
+| # | 任务 | 状态 | 验收标准 |
+|---|---|---|---|
+| 1 | 本指导书定稿 | ✅ 本次完成 | 能力表、用法、踩坑、清单与实机一致 |
+| 2 | 音频修复归档 | ✅ 本次完成 | `es8311.py` 音量换算修正；设备 `main.py` 已恢复自检入口 |
+| 3 | 源码入库 | 待做 | 提交音量修复 + 文档更新，push 到 `GitHubJackLiu/esp32p4-micropython` |
+
+#### P1 — 能力补全
+
+| # | 任务 | 状态 | 验收标准 | 备注 |
+|---|---|---|---|---|
+| 4 | ES7210 录音驱动 | 未开始 | I2C 扫到 0x40，配 MCLK/BCLK/LRCK 后 `i2s_rx.read()` 拿到非零 PCM | 原工程无参考，照 datasheet 写；与播放**分时**用（同 id 单例） |
+| 5 | AEC 链路 | 未开始 | 1 Mic + 参考回声，噪声下可辨识语音 | 算法走 esp-sr C 模块，别在 Python 做 |
+| 6 | 触摸坐标标定 | 未开始 | 点左上角读数接近 (0,0)，右下角接近 (800,800) | 当前左上读到 (227,88)；`gt911.py` 已留 `src_width/src_height` 参数 |
+| 7 | 音频播放并入自检 | 可选 | `main.py` 加 `check_audio()`，开机自检可听 250ms 正弦 | 现在自检流程**不含音频**，靠 `import audioloop` 单独测 |
+
+#### P2 — 质量与优化（有具体项目需求时再做）
+
+| # | 任务 | 验收标准 |
+|---|---|---|
+| 8 | 帧率基线 | 实测 800×800 全屏 fps，判断是否要双缓冲 / 局部刷新 |
+| 9 | 长稳测试 | 连续运行 24h，`gc.mem_free()` 无明显下降，无 LVGL 崩溃 |
+| 10 | 换屏能力 | 197 条 init 表从 C 抽到 Python，C 层只留「发任意 DCS 序列」 |
+| 11 | 音频流式播放 | 长音频不一次性占用大 buffer，CPU 占用可接受 |
+
+#### 明确不做（用户已定）
+
+| 项 | 决定 |
+|---|---|
+| RS485、TF 卡 | 平台层不实现，需要时按 `board_config` 引脚自行接 |
+| UI / 界面重写 | 不做，只提供 LVGL 画布 |
+| frozen 模块、deploy 增量、CI Release | 不做；平台阶段要的是「改完就 deploy」 |
+| ccache | ✅ 已保留，C 模块迭代必需 |
+| 电源自锁 / 长按关机 | 只写文档约定（§6.1），不排期 |
 
 ---
 
@@ -242,6 +319,6 @@ mpremote connect COM3 repl
 
 ## 8. 需要时再补的内容
 
-- ES8311 / ES7210 寄存器序列与调音参数
+- ES7210 寄存器序列与调音参数（ES8311 播放侧已固化，见 §4.5）
 - 各外设的功耗实测（电池供电项目需要）
 - 触摸标定后的系数表
