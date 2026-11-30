@@ -49,10 +49,13 @@ WAVE_H = 88
 ADC_PIN = 22
 RATIO = (10000.0 + 5100.0) / 5100.0   # GPIO22 分压比 2.9608
 
-ANIM_MS = 40            # 动画节拍 25Hz。实测 50Hz 反而更差：单圈从 12.5ms
-                        # 拖到 35ms，主循环吞吐 80/s→28/s，FPS 只 20→22。
-                        # 瓶颈是 Python 每秒能调多少次 timer_handler，不是 LVGL。
-GAUGE_EVERY = 4         # 大仪表盘每 4 帧更新一次 → 160ms
+ANIM_MS = 16            # 动画节拍，与 LVGL 刷新定时器同周期（16ms≈60Hz）。
+                        # 两者不对齐时，节拍改好的值要等下一个刷新周期才上屏，
+                        # 平均多等半个周期，实测就是 30Hz 封顶的原因。
+REFR_MS = 16            # LVGL 刷新定时器周期。默认 LV_DEF_REFR_PERIOD=33ms，
+                        # 这是 30fps 的硬上限，不压下来节拍调到多少都没用。
+GAUGE_EVERY = 10        # 大仪表盘每 10 帧更新一次 → 160ms（与 33ms×4 等价）。
+                        # 盘面单次 11.5ms，若跟着 60Hz 一起刷会吃掉 60% CPU。
 HUD_MS = 500            # HUD 参数
 FLASH_MS = 300000       # statvfs 实测 193ms/次（LittleFS 遍历），绝不能高频调。
                         # 存储占用几分钟才变一点，5 分钟一次足够。
@@ -77,6 +80,36 @@ PEAK_TXT = tuple("PEAK %02d / 100" % i for i in range(101))
 
 
 # ---------------------------------------------------------------- 小工具
+def _set_refr_period(ms):
+    """改 LVGL 刷新定时器的周期（默认 LV_DEF_REFR_PERIOD = 33ms）。
+
+    这个定时器是 lv_display_create 时建的，决定「多久尝试把脏区刷一次」，
+    和我们主循环里调 timer_handler 的频率是两件事；33ms 就是 30fps 的硬上限。
+
+    绑定层把它挂成 display_t 的方法（disp.get_refr_timer()），
+    不是模块级函数。别写成 lv.display_refr_timer(disp) —— 那是别的符号，
+    传 display 指针进去会直接 Load access fault 崩机（已踩过）。
+    timer_t 只有 set_period，没有 get_period。
+    """
+    try:
+        disp = lv.display_get_default()
+    except Exception as e:
+        return "no display: %s" % e
+    if disp is None:
+        return "no default display"
+    try:
+        tmr = disp.get_refr_timer()
+    except Exception as e:
+        return "get_refr_timer failed: %s" % e
+    if tmr is None:
+        return "refr timer is None"
+    try:
+        tmr.set_period(ms)
+        return "ok, period set to %dms" % ms
+    except Exception as e:
+        return "set_period failed: %s" % e
+
+
 def _txt(parent, text, x, y, w, h, color=WHITE, font=F14, align=None):
     lab = lv.label(parent)
     lab.set_text(text)
@@ -406,6 +439,8 @@ def run():
         "refr": 0, "loop": 0, "fps": 0, "loophz": 0,
         "presses": 0, "last": "--", "peak": 0, "phase": 0, "vbat": -1.0,
         "busy_us": 0, "render_us": 0, "render_max": 0, "spikes": 0,
+        "fill_us": 0, "fill_n": 0, "hud_us": 0, "hud_n": 0,
+        "p_rend_us": 0, "p_rend_n": 0, "p_refr": 0,
         "cpu": 0, "gfx": 0,
         "flash_pct": -1, "flash_free": -1, "flash_due": True, "log_lines": 0,
         "t_anim": time.ticks_ms(), "t_hud": time.ticks_ms(),
@@ -431,14 +466,14 @@ def run():
 
         def _on_refr(e):
             s["refr"] += 1
+            s["p_refr"] += 1
 
         disp.add_event_cb(_on_refr, lv.EVENT.REFR_READY, None)
-        # 不要改 refresh period：实测调到 16ms 反而更差
-        # （fps 20→15、loop 80/s→56/s）。LVGL 每 16ms 就尝试刷新一次，
-        # 脏区没那么多时是纯浪费；默认 33ms 与 25Hz 节拍刚好匹配。
         print("[stab] refresh counter attached")
     except Exception as e:
         print("[stab] refresh counter unavailable: %s" % e)
+
+    print("[stab] refr timer %s" % _set_refr_period(REFR_MS))
 
     # 亮度滑条：仅用户操作时触发
     def _on_bright(e):
@@ -470,6 +505,8 @@ def run():
         lv.timer_handler()
         render_us = time.ticks_diff(time.ticks_us(), busy_t0)
         s["render_us"] += render_us
+        s["p_rend_us"] += render_us        # 10 秒窗口累计，供 [prof] 用
+        s["p_rend_n"] += 1
         if render_us > s["render_max"]:
             s["render_max"] = render_us
         if render_us > SPIKE_US:
@@ -482,6 +519,7 @@ def run():
             s["t_anim"] = now
             s["phase"] += 1
             ph = s["phase"]
+            t_fill = time.ticks_us()          # 数据填充计时起点
             # 大仪表盘降频：面积 700x700，每帧全量重绘代价高
             if ph % GAUGE_EVERY == 0:
                 v = int(50 + 48 * math.sin(ph * 0.09))
@@ -500,9 +538,11 @@ def run():
                 w["wave"].set_points(pts, WAVE_N)
             except Exception:
                 pass
+            s["fill_us"] += time.ticks_diff(time.ticks_us(), t_fill)
+            s["fill_n"] += 1
 
         # ---- 每秒结算刷新率 / CPU 忙时 / 渲染占比 ----
-        # CPU：主循环里除 sleep_ms(5) 之外都在干活，用忙时/墙钟估算占用率。
+        # CPU：主循环里除 sleep_ms(1) 之外都在干活，用忙时/墙钟估算占用率。
         # 渲染占比：lv.timer_handler() 耗时占窗口的比例（本板无独立 GPU，
         # LVGL 是 CPU 软件光栅化 + DMA flush，这个数等价于图形负载）。
         s["busy_us"] += time.ticks_diff(time.ticks_us(), busy_t0)
@@ -522,6 +562,7 @@ def run():
         # ---- HUD / 状态栏参数（自动刷新）----
         if time.ticks_diff(now, s["t_hud"]) >= HUD_MS:
             s["t_hud"] = now
+            t_hud = time.ticks_us()
             s["vbat"] = _read_vbat(adc)          # 0.6ms
             alloc = gc.mem_alloc()               # 0.7ms
             up = time.ticks_diff(now, s["start"]) // 1000
@@ -543,6 +584,8 @@ def run():
                  if s["vbat"] > 0 else "VBAT -- V")
             _put("st_key", "KEY %03d" % s["presses"])
             _put("st_loop", "LOOP %d/s" % s["loophz"])
+            s["hud_us"] += time.ticks_diff(time.ticks_us(), t_hud)
+            s["hud_n"] += 1
 
         # ---- 串口 / 文件日志 ----
         if time.ticks_diff(now, s["t_log"]) >= LOG_MS:
@@ -550,6 +593,30 @@ def run():
             # 不在这里调 statvfs，直接用 HUD 缓存值
             alloc = gc.mem_alloc()
             up = time.ticks_diff(now, s["start"]) // 1000
+
+            # 分项耗时（10 秒窗口累计，次数是窗口内总次数不是每秒）：
+            #   fill  = Python 侧算值 + set_text/set_points
+            #   hud   = HUD 那 10 个 label 的取值与赋值
+            #   render= 每次 lv.timer_handler()，多数是空转
+            #   perfr = 每次「有效刷新」（REFR_READY）摊到的渲染时间
+            fill_ms = s["fill_us"] / 1000.0 / max(1, s["fill_n"])
+            hud_ms = s["hud_us"] / 1000.0 / max(1, s["hud_n"])
+            rend_ms = s["p_rend_us"] / 1000.0 / max(1, s["p_rend_n"])
+            perfr_ms = s["p_rend_us"] / 1000.0 / max(1, s["p_refr"])
+            frame_ms = fill_ms + perfr_ms
+            print("[prof] 10s: fill=%.2fms x%d  hud=%.2fms x%d  "
+                  "render=%.2fms x%d  refr=%d  perfr=%.2fms  "
+                  "frame=%.2fms  cap=%.1ffps"
+                  % (fill_ms, s["fill_n"], hud_ms, s["hud_n"],
+                     rend_ms, s["p_rend_n"], s["p_refr"], perfr_ms,
+                     frame_ms, 1000.0 / frame_ms if frame_ms > 0 else 0))
+            s["fill_us"] = 0
+            s["fill_n"] = 0
+            s["hud_us"] = 0
+            s["hud_n"] = 0
+            s["p_rend_us"] = 0
+            s["p_rend_n"] = 0
+            s["p_refr"] = 0
             msg = ("[stab] up=%s fps=%d cpu=%d%% gfx=%d%% loop=%d/s "
                    "heap=%dK flash=%d%% free=%dK vbat=%.2f btn=%d last=%s "
                    "rmax=%.1fms spikes=%d"
@@ -578,4 +645,8 @@ def run():
                 except Exception as e:
                     print("[stab] log write failed: %s" % e)
 
-        time.sleep_ms(5)
+        # 让出 1ms 给 IDF 的 WiFi/IDLE 任务，别用 5ms：
+        # 30Hz 时这 5ms 藏在空闲间隙里没人察觉，刷新周期压到 16ms 后
+        # 它就直接计入每帧（16.6+5=21.6ms → 46fps 封顶），实测是 60Hz
+        # 跑不到 60 的主因。
+        time.sleep_ms(1)
