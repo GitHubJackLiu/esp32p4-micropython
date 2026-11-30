@@ -45,21 +45,21 @@ typedef struct _mp_aec_obj_t {
 } mp_aec_obj_t;
 
 // 前向声明：create() 里 mp_obj_malloc 要用，type 定义在文件末尾
-STATIC const mp_obj_type_t mp_aec_type;
-STATIC mp_obj_t mp_aec_destroy(mp_obj_t self_in);
-STATIC void mp_aec_check(mp_aec_obj_t *self) {
+static const mp_obj_type_t mp_aec_type;
+static mp_obj_t mp_aec_destroy(mp_obj_t self_in);
+static void mp_aec_check(mp_aec_obj_t *self) {
     if (self->handle == NULL) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("aec handle destroyed"));
     }
 }
 
 // 分配 16 字节对齐的 int16 buffer
-STATIC int16_t *aec_alloc_buf(size_t bytes) {
+static int16_t *aec_alloc_buf(size_t bytes) {
     return (int16_t *)heap_caps_aligned_alloc(AEC_ALIGN, bytes, MALLOC_CAP_8BIT);
 }
 
 // aec.create(mode, nlp, filter_length) -> aec obj
-STATIC mp_obj_t mp_aec_create(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+static mp_obj_t mp_aec_create(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_mode, ARG_nlp, ARG_filter };
     static const mp_arg_t allowed_args[] = {
         { MP_QSTR_mode,   MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = AEC_MODE_FD_LOW_COST} },
@@ -101,19 +101,19 @@ STATIC mp_obj_t mp_aec_create(size_t n_args, const mp_obj_t *pos_args, mp_map_t 
              cfg.mode, cfg.nlp_level, self->frame_samples);
     return MP_OBJ_FROM_PTR(self);
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_KW(mp_aec_create_obj, 0, mp_aec_create);
+static MP_DEFINE_CONST_FUN_OBJ_KW(mp_aec_create_obj, 0, mp_aec_create);
 
 // h.chunksize() -> int
-STATIC mp_obj_t mp_aec_chunksize(mp_obj_t self_in) {
+static mp_obj_t mp_aec_chunksize(mp_obj_t self_in) {
     mp_aec_obj_t *self = MP_OBJ_TO_PTR(self_in);
     mp_aec_check(self);
     return MP_OBJ_NEW_SMALL_INT(self->frame_samples);
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_1(mp_aec_chunksize_obj, mp_aec_chunksize);
+static MP_DEFINE_CONST_FUN_OBJ_1(mp_aec_chunksize_obj, mp_aec_chunksize);
 
 // h.process(mic_bytes, ref_bytes) -> bytes
 // 两个输入都必须是 frame_samples*2 字节的 int16 PCM
-STATIC mp_obj_t mp_aec_process(mp_obj_t self_in, mp_obj_t mic_in, mp_obj_t ref_in) {
+static mp_obj_t mp_aec_process(mp_obj_t self_in, mp_obj_t mic_in, mp_obj_t ref_in) {
     mp_aec_obj_t *self = MP_OBJ_TO_PTR(self_in);
     mp_aec_check(self);
 
@@ -133,10 +133,10 @@ STATIC mp_obj_t mp_aec_process(mp_obj_t self_in, mp_obj_t mic_in, mp_obj_t ref_i
 
     return mp_obj_new_bytes((const byte *)self->out_buf, self->buf_bytes);
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_3(mp_aec_process_obj, mp_aec_process);
+static MP_DEFINE_CONST_FUN_OBJ_3(mp_aec_process_obj, mp_aec_process);
 
 // h.destroy()
-STATIC mp_obj_t mp_aec_destroy(mp_obj_t self_in) {
+static mp_obj_t mp_aec_destroy(mp_obj_t self_in) {
     mp_aec_obj_t *self = MP_OBJ_TO_PTR(self_in);
     if (self->handle != NULL) {
         aec_destroy(self->handle);
@@ -147,22 +147,22 @@ STATIC mp_obj_t mp_aec_destroy(mp_obj_t self_in) {
     if (self->out_buf) { heap_caps_free(self->out_buf); self->out_buf = NULL; }
     return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_1(mp_aec_destroy_obj, mp_aec_destroy);
+static MP_DEFINE_CONST_FUN_OBJ_1(mp_aec_destroy_obj, mp_aec_destroy);
 
-STATIC const mp_rom_map_elem_t mp_aec_locals_dict_table[] = {
+static const mp_rom_map_elem_t mp_aec_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_chunksize), MP_ROM_PTR(&mp_aec_chunksize_obj) },
     { MP_ROM_QSTR(MP_QSTR_process),   MP_ROM_PTR(&mp_aec_process_obj) },
     { MP_ROM_QSTR(MP_QSTR_destroy),   MP_ROM_PTR(&mp_aec_destroy_obj) },
 };
-STATIC MP_DEFINE_CONST_DICT(mp_aec_locals_dict, mp_aec_locals_dict_table);
+static MP_DEFINE_CONST_DICT(mp_aec_locals_dict, mp_aec_locals_dict_table);
 
-STATIC const mp_obj_type_t mp_aec_type = {
+static const mp_obj_type_t mp_aec_type = {
     { &mp_type_type },
     .name = MP_QSTR_aec,
     .locals_dict = (mp_obj_dict_t *)&mp_aec_locals_dict,
 };
 
-STATIC const mp_rom_map_elem_t aec_globals_table[] = {
+static const mp_rom_map_elem_t aec_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_aec) },
     { MP_ROM_QSTR(MP_QSTR_create),   MP_ROM_PTR(&mp_aec_create_obj) },
     // 常量（小智同款配置）
@@ -174,7 +174,7 @@ STATIC const mp_rom_map_elem_t aec_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_NLP_AGGR),     MP_OBJ_NEW_SMALL_INT(AEC_NLP_LEVEL_AGGR) },
     { MP_ROM_QSTR(MP_QSTR_NLP_VERYAGGR), MP_OBJ_NEW_SMALL_INT(AEC_NLP_LEVEL_VERYAGGR) },
 };
-STATIC MP_DEFINE_CONST_DICT(aec_globals, aec_globals_table);
+static MP_DEFINE_CONST_DICT(aec_globals, aec_globals_table);
 
 const mp_obj_module_t aec_module = {
     .base = { &mp_type_module },
