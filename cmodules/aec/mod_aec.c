@@ -44,8 +44,9 @@ typedef struct _mp_aec_obj_t {
     size_t buf_bytes;
 } mp_aec_obj_t;
 
-// 前向声明：create() 里 mp_obj_malloc 要用，type 定义在文件末尾
-static const mp_obj_type_t mp_aec_type;
+// 前向声明：create() 里 mp_obj_malloc 要用，type 定义在文件末尾。
+// MP_DEFINE_CONST_OBJ_TYPE 生成的是非 static 定义，所以这里也非 static。
+const mp_obj_type_t mp_aec_type;
 static mp_obj_t mp_aec_destroy(mp_obj_t self_in);
 static void mp_aec_check(mp_aec_obj_t *self) {
     if (self->handle == NULL) {
