@@ -70,10 +70,25 @@ python tools/deploy.py --repl             # 同步 src/ 并进 REPL
 ## 设备交互要点
 
 `main.py` 用 `MODE` 开关分发（`selftest` / `fps` / `mem` / `stress` / `touch` / `touchview` /
-`idle` / `volt` / `stability`），当前默认 `stability`（长期稳定性测试应用 `src/stability_app.py`：
-自动演示仪表盘/发声按键/亮度滑条等控件，HUD 显示刷新率/内存/Flash/电压/运行时长，
-串口每 10 秒一行并写 `/stability.log`）。默认不再进心跳。
-`selftest` 模式会进心跳占住 REPL，要执行命令先发 Ctrl-C：
+`idle` / `volt` / `stability` / `gauge` / `benchfill`），当前默认 `stability`。
+
+`stability`（`src/stability_app.py`）是**长期稳定性测试的正式应用**，不是演示脚本：
+800×800 圆屏上最外围 270° 仪表盘（arc 指示，**无指针**）+ 左右 HUD（FPS/HEAP/CPU/
+FLASH/UPTIME/GFX）+ 中部下拉/复选/开关/亮度滑条 + 实时波形 + 6 键八音盒 + 底部状态栏。
+只自动刷新仪表盘/波形/参数，控件仅在用户操作时变化。
+
+实测性能：**23~24 fps，主循环 105~120 次/秒，CPU 40%，图形负载 35%**。
+串口每 10 秒一行，5 分钟追加一条到 `/stability.log`。
+读数中 `rmax`（渲染单次最长耗时）和 `spikes`（>30ms 次数）才是判断卡顿的依据。
+
+音色来自 `src/tones.bin`（6 段 stereo int16 @24kHz/250ms，共 144 KB），
+由 `python tools/make_tones.py` 离线生成。**不要在设备上现算**：实测 7682 ms，
+启动会黑屏等 7.7 秒；读文件只要 244 ms。
+
+启动流程：`display.init` → `boot_splash` 播 72 号字 → `stability_app.run()`
+建界面（19 ms）→ 刷首帧 → 载音色 → 进主循环，全程约 668 ms。
+
+默认不再进心跳。`selftest` 模式会进心跳占住 REPL，要执行命令先发 Ctrl-C：
 
 ```python
 import serial, time
@@ -93,6 +108,8 @@ s.write(b"import xxx; xxx.run()\r\n")
 | 触摸地址在 0x5D/0x14 间漂移 | 驱动被重复创建，用 `indev.get_touch()` |
 | `print(lv_obj)` / `dir(lv_obj)` 直接 panic | **禁止打印或枚举 lv 对象**（绑定在 MP 1.29 上的缺陷），只按已知 API 名调用 |
 | 触摸整体偏移 | 已修：`/touch_calib.json` 仿射系数，`touchcal.run()` 重标 |
+| 界面隔一会儿顿一下 | 主循环混进同步阻塞，按 DEVGUIDE §2.5 的表逐项查（statvfs 193ms / 指针 24ms / 写文件 199ms） |
+| 每整分钟闪一下 | 写日志阻塞 199ms，已拉到 5 分钟一次 |
 | `bytearray * int` TypeError | MicroPython 不支持，用 `bytes * int` |
 | `array.frombytes` 不存在 | 用 `struct.unpack_from` 逐项拆 |
 | `machine.I2S` 没有 `read()` | 只有 `readinto(buf)` |

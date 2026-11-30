@@ -146,7 +146,27 @@ dsi_panel.lvgl_init(buf_lines)         # display.init() 内部调
 **结论**：瓶颈是 flush 带宽（80 行 × 10 块同步刷），不是渲染。整屏重画 ≤37 fps，
 局部刷新能到 200 fps。动画、列表滚动都按"只重绘变化区域"设计。
 
-### 2.5 换屏 / 改分辨率（移植）
+### 2.5 卡顿排查：四个隐性阻塞（实测数字）
+
+界面"隔一会儿顿一下"，九成不是渲染慢，是**主循环里混进了同步阻塞**。
+按下面顺序查，都是实测踩过的：
+
+| 阻塞源 | 单次耗时 | 典型错法 | 正确做法 |
+|---|---|---|---|
+| `os.statvfs("/")` | **193 ms** | 每 500 ms 刷一次存储占用 | 缓存结果，5 分钟一次 |
+| `lv.line` 指针（`set_line_needle_value`） | **24 ms** | 每帧跟着数值动 | 别用指针；arc 的 INDICATOR 弧段就是指示 |
+| 写文件 `open(...,"a")` | **199 ms** | 每 60 秒记一条日志 | 5 分钟一次，攒 100 行重写 |
+| ADC 后面接 `sleep_ms(2)` | 6 ms / 3 次 | 为"稳定"插延时 | 直接连读 4 次取平均，0.58 ms |
+
+**为什么指针这么贵**：`lv.line` 的脏区是**两端点外接矩形**。指针一动，
+它覆盖范围内的 arc 环就得整块重新光栅化。实测完整仪表盘（arc + 21 刻度 +
+指针 + 中心数字）**32.19 ms**，去掉指针 **11.47 ms**。而缩短指针**没用**
+（92%→35% 只降 1.7 ms，因为合并后都是同一片矩形）。
+
+**注意**：`lv.refr_now()` 手动刷新只适合做对照基准，主循环里别每帧调，
+会绕开 LVGL 的 33 ms 刷新定时器，反而更慢（实测 20→15 fps）。
+
+### 2.6 换屏 / 改分辨率（移植）
 
 光搬时序换不了屏，**init 序列才是关键资产**。
 
@@ -490,6 +510,13 @@ chg.status()                             # {voltage, percent, percent_avg, charg
 | `touch` | 五点标定 | 靶心 + 序号 | 原始坐标、系数、残差 |
 | `touchview` | 触摸回显 | 十字跟随手指 | `screen(x,y) raw(x,y)` |
 | `icons` | 图标刷新演示 | 5×5 图标网格 + fps | 每 2 秒 fps |
+| `stability` | 长期稳定性测试（正式应用） | 环形仪表盘 + HUD + 控件 + 波形 + 八音盒 | 每 10 秒一行，5 分钟写 `/stability.log` |
+| `volt` | GPIO22 分压电池电压监测 | 实时电压 | 每秒一行 |
+| `gauge` | 仪表盘分场景基准 | 无 | `bench.txt` + 串口 |
+| `benchfill` | HUD/仪表盘填充成本对照 | 无 | 各项 ms 与尖峰 |
+
+`stability` 的 HUD 读数里 `rmax` 是 10 秒窗口内 `lv.timer_handler()` 单次最长耗时，
+`spikes` 是超过 30 ms 的次数——**判断"卡不卡"要看这两个，别看平均 fps**。
 
 直接调用也行：
 
@@ -497,6 +524,8 @@ chg.status()                             # {voltage, percent, percent_avg, charg
 import bench;    bench.fps(); bench.mem(step=50, steps=8); bench.stress(batch=20, limit=600)
 import touchcal; touchcal.run(); touchcal.echo()
 import demo_icons; demo_icons.run()          # run(fps_limit=30) 走 LVGL 原生 33ms 节奏
+import bench_fill;  bench_fill.run(30)       # 定位"哪一段填充在卡"
+import bench_gauge; bench_gauge.run(20)      # 各刷新场景的纯渲染耗时
 ```
 
 **串口交互**：设备进 REPL 前先发 `Ctrl-C`；不要用 `mpremote exec`（会重复软复位，
@@ -528,6 +557,10 @@ import demo_icons; demo_icons.run()          # run(fps_limit=30) 走 LVGL 原生
 | 界面卡住不动 | 主循环没调 `tick()` | 每轮 `display.tick()` |
 | 全屏动画只有 ~37 fps | flush 带宽，80 行 × 10 块同步刷 | 改局部刷新，别整屏重画 |
 | 大量控件以为会崩 | 误判，实测 600 个正常 | 内存不是瓶颈，看 §9.2 第二条 |
+| 隔一会儿顿一下 | 主循环混进同步阻塞（statvfs 193 ms / 指针 24 ms / 写文件 199 ms） | 见 §2.5 排查表 |
+| 每整分钟闪一下 | 写 `/stability.log` 阻塞 199 ms，DSI 出图被打断 | 拉长到 5 分钟，别紧跟 statvfs |
+| `gc.threshold` 设小后 fps 崩到 7 | 堆碎片化，分配变慢 | 别动，默认 -1 交给自动 GC |
+| 仪表盘刻度与进度弧错位 | scale 的 `rotation` 起点写反 | 与 arc 同起点：`set_rotation(135)` + `angle_range(270)` |
 
 ### 9.3 触摸
 
@@ -544,6 +577,7 @@ import demo_icons; demo_icons.run()          # run(fps_limit=30) 走 LVGL 原生
 | 现象 | 根因 | 对策 |
 |---|---|---|
 | 静音但时钟正常 | 音量寄存器 `0x00` | 写 `0xBF` |
+| 启动后黑屏等 7 秒才进界面 | 在设备上用 Python 现算音色（6 音 × 6000 采样 × 5 泛音的 sin/exp） | 离线生成 PCM 文件，设备只 `read`（7682 ms → 244 ms） |
 | `I2S` 第二实例把第一个干掉 | 同 `i2s_id` 单例 | 分时 / `audio_duplex` |
 | 双工 `readinto()` 永久阻塞 | master 下 TDM 的 `bclk_div` 不生效 | TX/RX 都改 std 32bit |
 | AEC 压不下去 | ref 通道拿错，或没用 16 kHz | ref = MIC3，24k→16k 整数抽取 |
@@ -563,6 +597,6 @@ import demo_icons; demo_icons.run()          # run(fps_limit=30) 走 LVGL 原生
 | 长稳 24h | 未做 | 观察 `gc.mem_free()` 与 LVGL 是否缓慢下降 |
 | 电源自锁 / 长按关机 | 未做 | 骨架见 §6.3，接之前先确认不会把自己锁死断电 |
 | 音频流式播放 | 未做 | 长音频按 10–20 ms 分块 `write()` |
-| 换屏能力（init 表抽到 Python） | 未做 | 见 §2.5 |
+| 换屏能力（init 表抽到 Python） | 未做 | 见 §2.6 |
 | RTC / 充电实测 | 待硬件 | 驱动就绪，板未装配 |
 | 官方 LVGL demo | 不可用 | `lv_conf.h` 里 `LV_USE_DEMO_*` 全 0，且 demo 是 C 函数未进绑定 |
