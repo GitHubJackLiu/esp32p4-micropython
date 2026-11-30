@@ -41,3 +41,10 @@ referCode/
 
 # C 模块的第三方依赖（CI 构建时克隆，不入库）
 cmodules/third_party/
+
+# 设备整片 flash 备份（每份 32MB，本地留档即可）
+firmware/backups/
+backup/
+
+# 厂商固件原始工程（体积大，硬件信息已提取到 docs/HARDWARE.md）
+ESP32P4-3.4-UI-Python-FW/

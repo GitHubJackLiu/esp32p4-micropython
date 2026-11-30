@@ -69,8 +69,11 @@ python tools/deploy.py --repl             # 同步 src/ 并进 REPL
 
 ## 设备交互要点
 
-`main.py` 用 `MODE` 开关分发（`selftest` / `fps` / `mem` / `stress` / `touch` / `touchview`），
-默认不再进心跳。`selftest` 模式会进心跳占住 REPL，要执行命令先发 Ctrl-C：
+`main.py` 用 `MODE` 开关分发（`selftest` / `fps` / `mem` / `stress` / `touch` / `touchview` /
+`idle` / `volt` / `stability`），当前默认 `stability`（长期稳定性测试应用 `src/stability_app.py`：
+自动演示仪表盘/发声按键/亮度滑条等控件，HUD 显示刷新率/内存/Flash/电压/运行时长，
+串口每 10 秒一行并写 `/stability.log`）。默认不再进心跳。
+`selftest` 模式会进心跳占住 REPL，要执行命令先发 Ctrl-C：
 
 ```python
 import serial, time

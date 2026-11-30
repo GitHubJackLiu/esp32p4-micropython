@@ -51,7 +51,14 @@ def rule(ch="=", n=46):
 #   touch     触摸五点标定，屏幕上有靶心，按提示点
 #   touchview 标定后验证：十字跟随手指，显示坐标
 #   icons     图标网格刷新演示（内置 SYMBOL 图标，带 fps）
-MODE = "icons"
+#   idle      仅启动动画 + 待机，应用开发从这里开始
+#   volt      GPIO22 分压电池电压监测，屏幕实时显示
+#   stability 长期稳定性测试应用：常用控件自动演示 + 刷新率/内存/存储 HUD
+MODE = "stability"
+
+# 上电先播 2 秒子量科技 logo 动画，再进入上面的 MODE。
+# 调试时可改成 False 直接进 MODE。
+SPLASH_ON_BOOT = True
 
 
 def banner():
@@ -423,8 +430,54 @@ def heartbeat():
             print(msg)
 
 
+def idle():
+    """启动动画结束后的待机态，应用层从这里接手。"""
+    print("[i] 启动完成，进入待机。Ctrl-C 进 REPL")
+    while True:
+        time.sleep_ms(1000)
+
+
 def main():
     print("[i] MODE = %s" % MODE)
+    # volt / stability 模式用 LVGL 实时显示：先建 display，再播 splash。
+    # 若先裸 blit 播动画再 init LVGL，软复位时 C 层状态残留会 Load access fault。
+    if MODE in ("volt", "stability", "gauge", "benchfill"):
+        try:
+            import display
+
+            display.init(touch=(MODE == "stability"))
+        except Exception as e:
+            print("[!] LVGL 初始化失败: %s" % e)
+    if SPLASH_ON_BOOT:
+        try:
+            import boot_splash
+
+            boot_splash.run()
+        except Exception as e:
+            print("[!] 启动动画失败，跳过: %s" % e)
+    if MODE == "idle":
+        idle()
+        return
+    if MODE == "volt":
+        import voltage_monitor
+
+        voltage_monitor.run()
+        return
+    if MODE == "stability":
+        import stability_app
+
+        stability_app.run()
+        return
+    if MODE == "gauge":
+        import bench_gauge
+
+        bench_gauge.run(20)
+        return
+    if MODE == "benchfill":
+        import bench_fill
+
+        bench_fill.run(30)
+        return
     if MODE == "selftest":
         _selftest()
         return
@@ -455,7 +508,7 @@ def main():
     elif MODE == "stress":
         bench.stress()
     else:
-        print("[!] 未知 MODE: %s（可选 selftest / fps / mem / stress / touch）" % MODE)
+        print("[!] 未知 MODE: %s（可选 selftest / fps / mem / stress / touch / volt / stability）" % MODE)
 
 
 def _selftest():

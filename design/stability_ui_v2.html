@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>稳定性测试台 UI 设计稿 v2 · 800×800 圆屏</title>
+<style>
+:root{
+  --cyan:#00e5ff;
+  --green:#00ff9d;
+  --pink:#ff5c9d;
+  --text:#e6f6ff;
+  --dim:#5b7a93;
+  --dimmer:#35536b;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:#02040a;
+  color:var(--text);
+  font-family:"Segoe UI","Microsoft YaHei",sans-serif;
+  min-height:100vh;
+  display:flex;flex-direction:column;align-items:center;
+  padding:20px 20px 60px;
+}
+.head{
+  width:800px;display:flex;justify-content:space-between;align-items:flex-end;
+  margin-bottom:14px;
+}
+.head h1{font-size:15px;font-weight:600;letter-spacing:3px;color:#9dc4e0}
+.head .sub{font:11px monospace;color:var(--dimmer);letter-spacing:1px}
+.head .tag{
+  font:10px monospace;letter-spacing:1px;color:var(--cyan);
+  border:1px solid rgba(0,229,255,.3);border-radius:20px;padding:4px 12px;
+  background:rgba(0,229,255,.05)
+}
+
+/* ---------- 圆屏 ---------- */
+.screen{
+  width:800px;height:800px;border-radius:50%;position:relative;overflow:hidden;
+  background:radial-gradient(circle at 50% 40%,#0e2030 0%,#08111c 52%,#03070d 100%);
+  box-shadow:0 0 0 2px #10283a,0 0 90px rgba(0,229,255,.10),inset 0 0 100px rgba(0,0,0,.85);
+}
+.screen::before{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-radial-gradient(circle at 400px 400px,transparent 0 79px,rgba(0,229,255,.022) 80px 81px);
+}
+.screen::after{
+  content:"";position:absolute;inset:0;pointer-events:none;border-radius:50%;
+  background:linear-gradient(160deg,rgba(255,255,255,.035),transparent 40%);
+}
+
+/* ---------- 仪表盘 ---------- */
+.gauge{position:absolute;inset:0;width:100%;height:100%}
+.gauge-value{
+  position:absolute;left:240px;top:280px;width:320px;text-align:center;
+}
+.gauge-value .num{
+  font:200 92px/1 "Consolas","SF Mono",monospace;letter-spacing:2px;
+  color:#f2fdff;text-shadow:0 0 28px rgba(0,229,255,.55);
+}
+.gauge-value .unit{
+  font:14px monospace;letter-spacing:5px;color:var(--dim);margin-top:10px;
+}
+.gauge-value .peak{
+  font:12px monospace;letter-spacing:2px;color:var(--dimmer);margin-top:6px;
+}
+.gauge-value .peak b{color:var(--green);font-weight:400}
+
+/* ---------- HUD ---------- */
+.hud{position:absolute;font-family:"Consolas",monospace}
+.hud-l{left:215px;top:155px}
+.hud-r{right:215px;top:155px;text-align:right}
+.hud .lbl{font-size:11px;letter-spacing:3px;color:var(--dimmer)}
+.hud .val{font-size:28px;letter-spacing:1px;color:#d8f2ff;margin:3px 0 12px;text-shadow:0 0 16px rgba(0,229,255,.35)}
+.hud .val small{font-size:12px;color:var(--dim)}
+.hud .rule{width:130px;height:1px;background:linear-gradient(90deg,rgba(0,229,255,.35),transparent);margin-bottom:10px}
+.hud-r .rule{background:linear-gradient(270deg,rgba(0,255,157,.35),transparent)}
+
+/* ---------- 波形 ---------- */
+.wave-wrap{position:absolute;left:160px;top:418px;width:480px}
+.wave-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.wave-head .ttl{font:12px monospace;letter-spacing:4px;color:var(--dim)}
+.wave-head .live{font:11px monospace;letter-spacing:2px;color:var(--green)}
+.wave-head .live i{
+  display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--green);
+  margin-right:6px;box-shadow:0 0 8px var(--green);animation:pulse 1.6s infinite
+}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+#wave{display:block;width:480px;height:116px;background:rgba(0,20,32,.28);border:1px solid rgba(0,229,255,.10);border-radius:4px}
+
+/* ---------- 中部控件 ---------- */
+.ctrl-col{position:absolute;top:292px;width:96px;display:flex;flex-direction:column;gap:22px}
+.ctrl-col.l{left:146px}
+.ctrl-col.r{right:146px}
+.ctrl-item{display:flex;flex-direction:column;gap:7px}
+.ctrl-item .lbl{font:10px monospace;letter-spacing:2px;color:var(--dimmer)}
+.dd{position:relative;height:34px;border:1px solid rgba(0,229,255,.28);border-radius:6px;
+  background:rgba(0,229,255,.06);display:flex;align-items:center;justify-content:space-between;
+  padding:0 10px;cursor:pointer;font:12px "Consolas",monospace;color:#d8f0ff}
+.dd .caret{font-size:9px;color:var(--cyan)}
+.dd-menu{position:absolute;top:38px;left:0;right:0;background:#081824;
+  border:1px solid rgba(0,229,255,.3);border-radius:6px;overflow:hidden;display:none;z-index:5}
+.dd.open .dd-menu{display:block}
+.dd-menu div{padding:7px 10px;font:12px "Consolas",monospace;color:var(--dim)}
+.dd-menu div:hover,.dd-menu div.sel{background:rgba(0,229,255,.14);color:#eaffff}
+.cb{display:flex;align-items:center;gap:8px;cursor:pointer;font:12px "Consolas",monospace;color:#b8d6e8}
+.cb .box{width:16px;height:16px;border:1.5px solid rgba(0,229,255,.5);border-radius:3px;
+  display:flex;align-items:center;justify-content:center;font-size:11px;color:#02121a}
+.cb.on .box{background:var(--cyan);box-shadow:0 0 10px rgba(0,229,255,.5)}
+.cb.on .box::after{content:"✓"}
+.sw{width:48px;height:26px;border-radius:13px;background:rgba(0,229,255,.12);
+  border:1px solid rgba(0,229,255,.3);position:relative;cursor:pointer;transition:.2s}
+.sw .knob{position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+  background:#5b7a93;transition:.2s}
+.sw.on{background:rgba(0,255,157,.32);border-color:var(--green)}
+.sw.on .knob{left:24px;background:var(--green);box-shadow:0 0 10px var(--green)}
+.sld{height:26px;display:flex;align-items:center;cursor:pointer}
+.sld .track{height:5px;width:100%;border-radius:3px;background:rgba(0,229,255,.14);position:relative}
+.sld .fill{height:5px;width:65%;border-radius:3px;background:linear-gradient(90deg,var(--cyan),var(--green))}
+.sld .handle{position:absolute;left:65%;top:50%;width:15px;height:15px;border-radius:50%;
+  background:#eaffff;transform:translate(-50%,-50%);box-shadow:0 0 10px var(--cyan)}
+
+/* ---------- 八音键 ---------- */
+.keys{
+  position:absolute;left:198px;top:582px;width:404px;
+  display:flex;gap:9px;
+}
+.key{
+  flex:1;height:70px;border-radius:9px;position:relative;overflow:hidden;cursor:pointer;
+  background:linear-gradient(180deg,rgba(0,229,255,.11),rgba(0,255,157,.035));
+  border:1px solid rgba(0,229,255,.24);
+  border-top-color:rgba(255,255,255,.16);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 5px 14px rgba(0,0,0,.45);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  transition:transform .1s,box-shadow .15s,background .15s,border-color .15s;
+  user-select:none;
+}
+.key::after{
+  content:"";position:absolute;bottom:0;left:18%;right:18%;height:2px;
+  background:linear-gradient(90deg,transparent,var(--cyan),transparent);
+  opacity:0;transition:opacity .15s;
+}
+.key .note{font:600 26px/1 "Consolas",monospace;letter-spacing:1px;color:#d8f0ff}
+.key .hz{font:11px monospace;color:var(--dimmer);margin-top:5px}
+.key:hover{border-color:rgba(0,229,255,.5);background:linear-gradient(180deg,rgba(0,229,255,.18),rgba(0,255,157,.06))}
+.key.on{
+  transform:translateY(2px);
+  background:linear-gradient(180deg,rgba(0,229,255,.38),rgba(0,255,157,.16));
+  border-color:var(--cyan);
+  box-shadow:0 0 26px rgba(0,229,255,.55),inset 0 1px 0 rgba(255,255,255,.3);
+}
+.key.on::after{opacity:1}
+.key.on .note{color:#fff;text-shadow:0 0 14px var(--cyan)}
+.key.on .hz{color:#9fe8ff}
+
+/* ---------- 底部状态 ---------- */
+.status{
+  position:absolute;left:195px;top:682px;width:410px;
+  display:flex;justify-content:space-between;align-items:center;
+  font:12px "Consolas",monospace;letter-spacing:1px;color:var(--dimmer);
+}
+.status b{color:#9fd0e8;font-weight:500}
+.status .sep{width:1px;height:12px;background:rgba(0,229,255,.16)}
+
+.note-bar{
+  width:800px;margin-top:18px;display:flex;justify-content:space-between;
+  font:11px monospace;color:var(--dimmer);letter-spacing:1px;
+}
+.note-bar b{color:var(--green);font-weight:400}
+</style>
+</head>
+<body>
+
+<div class="head">
+  <div>
+    <h1>STABILITY BENCH / UI 设计稿 v2</h1>
+    <div class="sub">800 × 800 圆形屏 · 安全半径 310 · 点击按键可试听八音盒音色</div>
+  </div>
+  <div class="tag">DESIGN PREVIEW · 待确认后推送设备</div>
+</div>
+
+<div class="screen">
+  <!-- 外围仪表盘 -->
+  <svg class="gauge" viewBox="0 0 800 800">
+    <defs>
+      <linearGradient id="arcGrad" x1="0" y1="1" x2="1" y2="0">
+        <stop offset="0%" stop-color="#00e5ff"/>
+        <stop offset="55%" stop-color="#26d9d0"/>
+        <stop offset="100%" stop-color="#00ff9d"/>
+      </linearGradient>
+      <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+        <feGaussianBlur stdDeviation="7" result="b"/>
+        <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+      <filter id="softglow" x="-60%" y="-60%" width="220%" height="220%">
+        <feGaussianBlur stdDeviation="3" result="b"/>
+        <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>
+    <g id="ticks"></g>
+    <path id="arc-bg" fill="none" stroke="#142c3e" stroke-width="14"/>
+    <path id="arc-fg" fill="none" stroke="url(#arcGrad)" stroke-width="14" stroke-linecap="round" filter="url(#glow)"/>
+    <circle id="arc-dot" r="5" fill="#eaffff" filter="url(#softglow)"/>
+  </svg>
+
+  <div class="gauge-value">
+    <div class="num" id="gnum">42</div>
+    <div class="unit">SYSTEM LOAD</div>
+    <div class="peak">PEAK <b id="gpeak">68</b> / 100</div>
+  </div>
+
+  <!-- 中部左列控件 -->
+  <div class="ctrl-col l">
+    <div class="ctrl-item">
+      <div class="lbl">MODE</div>
+      <div class="dd" id="dd">
+        <span id="ddText">AUTO</span><span class="caret">▶</span>
+        <div class="dd-menu" id="ddMenu">
+          <div class="sel">AUTO</div><div>MANUAL</div><div>ANALOG</div>
+        </div>
+      </div>
+    </div>
+    <div class="ctrl-item">
+      <div class="lbl">SENSOR</div>
+      <div class="cb on" id="cb"><span class="box"></span><span>ENABLE</span></div>
+    </div>
+  </div>
+
+  <!-- 中部右列控件 -->
+  <div class="ctrl-col r">
+    <div class="ctrl-item">
+      <div class="lbl">POWER</div>
+      <div class="sw on" id="sw"><span class="knob"></span></div>
+    </div>
+    <div class="ctrl-item">
+      <div class="lbl">BRIGHTNESS</div>
+      <div class="sld" id="sld"><div class="track"><div class="fill" id="sldFill"></div><div class="handle" id="sldHandle"></div></div></div>
+    </div>
+  </div>
+
+  <div class="hud hud-l">
+    <div class="lbl">REFRESH</div>
+    <div class="val"><span id="fps">17</span><small> FPS</small></div>
+    <div class="rule"></div>
+    <div class="lbl">HEAP USED</div>
+    <div class="val"><span id="heap">112</span><small> KB</small></div>
+  </div>
+
+  <div class="hud hud-r">
+    <div class="lbl">FLASH USED</div>
+    <div class="val"><span id="flash">1</span><small> %</small></div>
+    <div class="rule"></div>
+    <div class="lbl">UPTIME</div>
+    <div class="val" id="uptime" style="font-size:26px">00:03:12</div>
+  </div>
+
+  <div class="wave-wrap">
+    <div class="wave-head">
+      <div class="ttl">SIGNAL / LIVE WAVEFORM</div>
+      <div class="live"><i></i>STABLE</div>
+    </div>
+    <canvas id="wave" width="960" height="232"></canvas>
+  </div>
+
+  <div class="keys" id="keys"></div>
+
+  <div class="status">
+    <span>VBAT <b id="vbat">4.08</b> V</span>
+    <span class="sep"></span>
+    <span>KEY <b id="kcnt">000</b></span>
+    <span class="sep"></span>
+    <span>LOOP <b id="loop">65</b>/s</span>
+    <span class="sep"></span>
+    <span>GC <b id="gc">15</b>s</span>
+  </div>
+</div>
+
+<div class="note-bar">
+  <span>◉ 仪表盘：最外围 270° 环形刻度 + 渐变发光进度弧</span>
+  <span>◉ 6 键八音盒：D4–B4 水平排列，正弦+三角波包络</span>
+  <span>◉ 波形：按键上方，实时滚动 <b>60 ms</b></span>
+</div>
+
+<script>
+/* ---------- 仪表盘 ---------- */
+const SVGNS = "http://www.w3.org/2000/svg";
+const CX = 400, CY = 400, R = 350;
+const A0 = 135, SWEEP = 270;
+const el = id => document.getElementById(id);
+function polar(cx,cy,r,deg){const a=deg*Math.PI/180;return[cx+r*Math.cos(a),cy+r*Math.sin(a)]}
+function arcPath(cx,cy,r,s,e){
+  const [sx,sy]=polar(cx,cy,r,s),[ex,ey]=polar(cx,cy,r,e);
+  return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r} ${r} 0 ${e-s>180?1:0} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+}
+// 刻度：每 4.5° 一根，31 根；主刻度每 45°
+const ticks = el("ticks");
+for(let i=0;i<=60;i++){
+  const deg=A0+i*(SWEEP/60), major=i%10===0, mid=i%5===0;
+  const inner=R-(major?30:mid?24:18), outer=R-6;
+  const [x1,y1]=polar(CX,CY,inner,deg),[x2,y2]=polar(CX,CY,outer,deg);
+  const ln=document.createElementNS(SVGNS,"line");
+  ln.setAttribute("x1",x1);ln.setAttribute("y1",y1);
+  ln.setAttribute("x2",x2);ln.setAttribute("y2",y2);
+  ln.setAttribute("stroke",major?"#5b93b0":mid?"#33576f":"#214054");
+  ln.setAttribute("stroke-width",major?2.4:mid?1.5:1);
+  ln.setAttribute("stroke-linecap","round");
+  ticks.appendChild(ln);
+  if(major){
+    const [lx,ly]=polar(CX,CY,R-50,deg);
+    const t=document.createElementNS(SVGNS,"text");
+    t.setAttribute("x",lx);t.setAttribute("y",ly+4);
+    t.setAttribute("text-anchor","middle");
+    t.setAttribute("fill","#4d7290");
+    t.setAttribute("font-family","Consolas,monospace");
+    t.setAttribute("font-size","12");
+    t.textContent=String(i*100/60|0);
+    ticks.appendChild(t);
+  }
+}
+el("arc-bg").setAttribute("d",arcPath(CX,CY,R-14,A0,A0+SWEEP));
+
+let gauge=42,peak=68;
+function renderGauge(){
+  const end=A0+SWEEP*gauge/100;
+  el("arc-fg").setAttribute("d",arcPath(CX,CY,R-14,A0,Math.max(A0+.01,end)));
+  const [dx,dy]=polar(CX,CY,R-14,end);
+  el("arc-dot").setAttribute("cx",dx);el("arc-dot").setAttribute("cy",dy);
+  el("gnum").textContent=String(gauge|0).padStart(2,"0");
+  el("gpeak").textContent=peak;
+}
+
+/* ---------- 八音键 ---------- */
+const NOTES=[
+  {n:"D4",f:293.66},{n:"E4",f:329.63},{n:"F4",f:349.23},
+  {n:"G4",f:392.00},{n:"A4",f:440.00},{n:"B4",f:493.88}
+];
+let actx=null,keyCount=0,pulse=0;
+function ensureAudio(){if(!actx)actx=new(window.AudioContext||window.webkitAudioContext)();if(actx.state==="suspended")actx.resume();}
+function playNote(f){
+  ensureAudio();
+  const t=actx.currentTime;
+  // 主音：三角波，快起慢落
+  const o1=actx.createOscillator(),g1=actx.createGain();
+  o1.type="triangle";o1.frequency.value=f;
+  g1.gain.setValueAtTime(.0001,t);
+  g1.gain.exponentialRampToValueAtTime(.28,t+.012);
+  g1.gain.exponentialRampToValueAtTime(.0001,t+1.4);
+  o1.connect(g1).connect(actx.destination);o1.start(t);o1.stop(t+1.5);
+  // 泛音：高八度正弦，模拟八音盒金属感
+  const o2=actx.createOscillator(),g2=actx.createGain();
+  o2.type="sine";o2.frequency.value=f*2;
+  g2.gain.setValueAtTime(.0001,t);
+  g2.gain.exponentialRampToValueAtTime(.10,t+.008);
+  g2.gain.exponentialRampToValueAtTime(.0001,t+.7);
+  o2.connect(g2).connect(actx.destination);o2.start(t);o2.stop(t+.8);
+}
+const keysBox=el("keys");
+NOTES.forEach((note,i)=>{
+  const b=document.createElement("div");
+  b.className="key";b.dataset.i=i;
+  b.innerHTML=`<div class="note">${note.n}</div><div class="hz">${note.f.toFixed(0)} Hz</div>`;
+  b.addEventListener("pointerdown",()=>hit(i));
+  keysBox.appendChild(b);
+});
+function hit(i){
+  const b=keysBox.children[i];
+  b.classList.add("on");
+  setTimeout(()=>b.classList.remove("on"),190);
+  playNote(NOTES[i].f);
+  pulse=1;keyCount++;
+  el("kcnt").textContent=String(keyCount).padStart(3,"0");
+}
+
+/* ---------- 波形 ---------- */
+const cv=el("wave"),ctx=cv.getContext("2d");
+const W=cv.width,H=cv.height,N=56;
+const data=new Array(N).fill(.5);
+let phase=0;
+function drawWave(){
+  ctx.clearRect(0,0,W,H);
+  // 网格
+  ctx.strokeStyle="rgba(0,229,255,.07)";ctx.lineWidth=1;
+  for(let x=0;x<=W;x+=W/8){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+  for(let y=0;y<=H;y+=H/4){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+  ctx.strokeStyle="rgba(0,229,255,.16)";
+  ctx.beginPath();ctx.moveTo(0,H/2);ctx.lineTo(W,H/2);ctx.stroke();
+  // 数据推进
+  phase+=.16;
+  const nv=.5+.30*Math.sin(phase)+.10*Math.sin(phase*2.7)+pulse*(.18*Math.sin(phase*9));
+  data.push(Math.max(.06,Math.min(.94,nv)));data.shift();
+  pulse*=.92;
+  // 填充
+  const grad=ctx.createLinearGradient(0,0,0,H);
+  grad.addColorStop(0,"rgba(0,229,255,.24)");
+  grad.addColorStop(1,"rgba(0,255,157,.01)");
+  ctx.beginPath();
+  ctx.moveTo(0,H);
+  data.forEach((v,i)=>ctx.lineTo(i*W/(N-1),(1-v)*H));
+  ctx.lineTo(W,H);ctx.closePath();ctx.fillStyle=grad;ctx.fill();
+  // 曲线
+  ctx.beginPath();
+  data.forEach((v,i)=>{const x=i*W/(N-1),y=(1-v)*H;i?ctx.lineTo(x,y):ctx.moveTo(x,y)});
+  ctx.strokeStyle="#2ff0e0";ctx.lineWidth=2.4;
+  ctx.shadowColor="#00e5ff";ctx.shadowBlur=14;ctx.stroke();ctx.shadowBlur=0;
+  // 末端光点
+  const ly=(1-data[N-1])*H;
+  ctx.beginPath();ctx.arc(W-3,ly,4.5,0,Math.PI*2);
+  ctx.fillStyle="#eaffff";ctx.shadowColor="#00ff9d";ctx.shadowBlur=12;ctx.fill();ctx.shadowBlur=0;
+}
+
+/* ---------- 中部控件交互 ---------- */
+const dd=el("dd"),ddMenu=el("ddMenu"),ddText=el("ddText");
+dd.addEventListener("click",e=>{
+  if(e.target.parentElement===ddMenu){
+    [...ddMenu.children].forEach(c=>c.classList.remove("sel"));
+    e.target.classList.add("sel");
+    ddText.textContent=e.target.textContent;
+    dd.classList.remove("open");
+  }else{
+    dd.classList.toggle("open");
+  }
+});
+const cb=el("cb");
+cb.addEventListener("click",()=>cb.classList.toggle("on"));
+const sw=el("sw");
+sw.addEventListener("click",()=>sw.classList.toggle("on"));
+const sld=el("sld"),sldFill=el("sldFill"),sldHandle=el("sldHandle");
+let sldPct=65;
+function setSlider(p){
+  sldPct=Math.max(0,Math.min(100,p));
+  sldFill.style.width=sldPct+"%";
+  sldHandle.style.left=sldPct+"%";
+}
+function sliderFromEvent(e){
+  const r=sld.getBoundingClientRect();
+  setSlider((e.clientX-r.left)/r.width*100);
+}
+sld.addEventListener("pointerdown",e=>{
+  sliderFromEvent(e);
+  const move=ev=>sliderFromEvent(ev);
+  const up=()=>{window.removeEventListener("pointermove",move);window.removeEventListener("pointerup",up)};
+  window.addEventListener("pointermove",move);
+  window.addEventListener("pointerup",up);
+});
+
+/* ---------- 主循环 ---------- */
+let up=192;
+function tick(){
+  gauge=38+24*Math.sin(Date.now()/2600)+6*Math.sin(Date.now()/610);
+  gauge=Math.max(2,Math.min(99,gauge));
+  peak=Math.max(peak|0,gauge|0);
+  renderGauge();drawWave();
+  el("fps").textContent=16+Math.floor(3*Math.abs(Math.sin(Date.now()/1700)));
+  el("heap").textContent=105+Math.floor(28*Math.abs(Math.sin(Date.now()/3300)));
+  el("loop").textContent=62+Math.floor(6*Math.abs(Math.sin(Date.now()/2100)));
+  el("vbat").textContent=(4.05+.04*Math.sin(Date.now()/4000)).toFixed(2);
+  up++;el("uptime").textContent=`${String(up/60|0).padStart(2,"0")}:${String(up%60).padStart(2,"0")}:00`;
+  requestAnimationFrame(tick);
+}
+renderGauge();tick();
+// 自动演示八音键
+setInterval(()=>{const i=Math.floor(Math.random()*6);hit(i)},2200);
+</script>
+</body>
+</html>
