@@ -168,7 +168,10 @@ jobs:
               sys.exit(1)
 
           old2 = 'mp_printf(&mp_plat_print, buf);'
-          new2 = 'mp_printf(&mp_plat_print, "%s\\n", buf);'
+          # 注意这里四层转义：YAML "|" -> Python 源码 -> Python 字符串 -> C 源码。
+          # 写成 \\\\n 才能让最终 lv_mp.c 里是字面 "\\n"（换行转义），
+          # 写成 \\n 会变成真实换行，把 C 字符串劈成两行导致编译失败。
+          new2 = 'mp_printf(&mp_plat_print, "%s\\\\n", buf);'
           if new2 in s:
               print("[i] gen_mpy.py 日志回调已是安全格式串，跳过")
           elif old2 in s:
