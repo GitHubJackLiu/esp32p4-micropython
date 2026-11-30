@@ -241,11 +241,11 @@ from audio.es8311 import ES8311
 from audio.es7210 import ES7210, split_tdm32
 
 duplex.init(rate=24000, mclk_gpio=13, bclk_gpio=12, ws_gpio=10,
-            dout_gpio=9, din_gpio=11, mclk_multiple=256)
-dac = ES8311(i2c, pa_pin=53).init_duplex()   # 6.144MHz 系数档
+            dout_gpio=9, din_gpio=11, mclk_multiple=512)
+dac = ES8311(i2c, pa_pin=53).init()           # 默认 512 倍系数
 adc = ES7210(i2c).init()
 
-duplex.write(audio.tone(500, 100))            # 播放
+duplex.write(audio.tone(500, 100))            # 播放（16bit PCM，模块内部转 32bit）
 n = duplex.readinto(buf)                      # 同时录音，每帧 8 字节
 chans = split_tdm32(buf[:n])                  # [mic1, mic3_ref, mic2, mic4]
 
@@ -254,13 +254,12 @@ duplex.deinit()
 
 设备上一键验证：`import audioduplex_test; audioduplex_test.run(3)`。
 
-**时钟匹配的坑**：TX std stereo 与 RX TDM4 共用 BCLK 引脚，两边 BCLK 必须一致。
-`mclk_multiple=256` → MCLK 6.144MHz，TDM `bclk_div=8` → 768kHz，
-正好等于 std 的 `24k×16bit×2=768kHz`。用 512 会让两边对不上。
-
-**ES8311 侧配套**：`mclk_multiple=256` 时 MCLK 是 6.144MHz，
-必须用 `dac.init_duplex()`（走官方 coeff 表里的 6144000 档），
-不能用默认 `init()`——后者选 512 倍系数，与实际时钟不符。
+**时钟匹配的坑（重要）**：小智用 TX=std / RX=TDM，`bclk_div=8`。
+但 IDF 5.5.2 明确 `bclk_div` **只对 slave 生效**——master 下 TDM 按 4slot
+自己算 BCLK，与 std TX 不一致，实测 `readinto()` 永久阻塞。
+本模块改为 **TX/RX 都用 std 32bit stereo**：64 bit/frame 与 ES7210 的
+4slot×16bit TDM 物理等价，BCLK 两边自然一致。TX 的 `write()` 把传入的
+16bit PCM 左移 16 位转成 32bit，ES8311 Philips 取高 16 位还原样本。
 
 ---
 
@@ -288,7 +287,9 @@ duplex.deinit()
 | `machine.I2S` 没有 `read()` / `array.frombytes()` | MicroPython 只有 `readinto(buf)`；`array` 无 `frombytes` | 预分配 `bytearray`，用 `struct.unpack_from` 拆包 |
 | 默认 stereo 录音拿不到 MIC3 回采 | REG12=00 时 ADC34 走 SDOUT2，本板没接 | 设 REG12=0x02（TDM I2S），四路都从 SDOUT1 出 |
 | 播放+录音无法同时开 | `machine.I2S` 同 id 单例 | 用 `audio_duplex` C 模块建双 handle |
-| 双工时 TX/RX 时钟对不上 | std(2slot) 与 tdm(4slot) 算出的 BCLK 不同 | `mclk_multiple=256` + TDM `bclk_div=8`，两边都 768kHz |
+| 双工 `readinto()` 永久阻塞 | master 模式下 TDM 的 `bclk_div` 不生效，RX BCLK 与 std TX 冲突 | TX/RX 都改 std 32bit stereo（64bit/frame 等价 4slot TDM） |
+| C 模块报 `unknown type name 'STATIC'` | `STATIC` 是 MicroPython 内部宏，USER_C_MODULES 构建环境没定义 | 自研模块一律用 `static`（照 dsi_panel） |
+| `i2s_channel_del` 报未定义 | IDF 5.x 的 API 名是 `i2s_del_channel` | std/tdm 两种 mode 都用 `i2s_del_channel` |
 
 ---
 
