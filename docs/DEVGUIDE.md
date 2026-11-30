@@ -228,6 +228,40 @@ ADC34→SDOUT2。本板 DIN 只接 SDOUT1，默认模式下 MIC3 回采物理上
 32bit stereo 容器是 MSB 左对齐：**高 16 位 = slot0，低 16 位 = slot1**——
 逐字节拆的时候别搞反，反了会看到"麦静音、悬空脚有信号"。
 
+### 4.7 全双工（`audio_duplex` C 模块）
+
+**为什么必须 C**：`machine.I2S` 按 id 存单例，同 id 建第二个实例会 deinit 第一个。
+小智是同一 I2S channel 一次 `i2s_new_channel()` 拿 tx+rx 两个 handle，
+TX 配 std（ES8311）、RX 配 TDM 4 slot（ES7210）——MicroPython 的 Python API 做不到。
+
+```python
+import audio_duplex as duplex
+import audio
+from audio.es8311 import ES8311
+from audio.es7210 import ES7210, split_tdm32
+
+duplex.init(rate=24000, mclk_gpio=13, bclk_gpio=12, ws_gpio=10,
+            dout_gpio=9, din_gpio=11, mclk_multiple=256)
+dac = ES8311(i2c, pa_pin=53).init_duplex()   # 6.144MHz 系数档
+adc = ES7210(i2c).init()
+
+duplex.write(audio.tone(500, 100))            # 播放
+n = duplex.readinto(buf)                      # 同时录音，每帧 8 字节
+chans = split_tdm32(buf[:n])                  # [mic1, mic3_ref, mic2, mic4]
+
+duplex.deinit()
+```
+
+设备上一键验证：`import audioduplex_test; audioduplex_test.run(3)`。
+
+**时钟匹配的坑**：TX std stereo 与 RX TDM4 共用 BCLK 引脚，两边 BCLK 必须一致。
+`mclk_multiple=256` → MCLK 6.144MHz，TDM `bclk_div=8` → 768kHz，
+正好等于 std 的 `24k×16bit×2=768kHz`。用 512 会让两边对不上。
+
+**ES8311 侧配套**：`mclk_multiple=256` 时 MCLK 是 6.144MHz，
+必须用 `dac.init_duplex()`（走官方 coeff 表里的 6144000 档），
+不能用默认 `init()`——后者选 512 倍系数，与实际时钟不符。
+
 ---
 
 ## 5. 踩过的坑（全部实机验证过，务必先读）
@@ -253,6 +287,8 @@ ADC34→SDOUT2。本板 DIN 只接 SDOUT1，默认模式下 MIC3 回采物理上
 | 录音四路拆出来「麦静音、悬空脚有信号」 | 32bit 容器 MSB 左对齐，高 16 位才是 slot0 | `split_tdm32()` 用 `w >> 16` 取偶数 slot |
 | `machine.I2S` 没有 `read()` / `array.frombytes()` | MicroPython 只有 `readinto(buf)`；`array` 无 `frombytes` | 预分配 `bytearray`，用 `struct.unpack_from` 拆包 |
 | 默认 stereo 录音拿不到 MIC3 回采 | REG12=00 时 ADC34 走 SDOUT2，本板没接 | 设 REG12=0x02（TDM I2S），四路都从 SDOUT1 出 |
+| 播放+录音无法同时开 | `machine.I2S` 同 id 单例 | 用 `audio_duplex` C 模块建双 handle |
+| 双工时 TX/RX 时钟对不上 | std(2slot) 与 tdm(4slot) 算出的 BCLK 不同 | `mclk_multiple=256` + TDM `bclk_div=8`，两边都 768kHz |
 
 ---
 
@@ -280,8 +316,8 @@ ADC34→SDOUT2。本板 DIN 只接 SDOUT1，默认模式下 MIC3 回采物理上
 | ES8311 播放 | ✅ 已完成 | 纯 Python 寄存器序列（不是早先设想的 C 模块），500 Hz 正弦实机通过。好处是改参数不用重编固件；代价是 PCM 搬移经过 Python 层，大 buffer 流式播放时 CPU 占用待测 |
 | ES7210 录音 | ✅ 已完成 | 对齐小智四麦 TDM 配置，32bit stereo 收 TDM，四路拆分实机通过（见 §4.6） |
 | 音频数据通路 | 播放已定 | `tone()` 一次性生成 bytes 喂 `i2s.write()`；长音频的流式喂法待定 |
-| **AEC 实时回采** | ⚠️ 卡点 | 硬件链路通（MIC3 回采已验证静音基线），但 `machine.I2S` 同 id 单例，无法同时开 TX+RX。小智是同一 I2S channel 挂 tx/rx 双 handle，MicroPython 做不到。**要真做全双工 AEC 必须改 C 模块** |
-| AEC 算法（esp-sr AFE） | ❌ 未实现 | 即便解决双工，AFE 算法也得进 C 模块，Python 层跑不动 |
+| **全双工 I2S** | ✅ 已完成（C 模块） | `audio_duplex`：同一 channel 建 tx(std)+rx(tdm4) 双 handle，绕开 `machine.I2S` 单例。见 §4.7 |
+| AEC 算法（esp-sr AFE） | ❌ 未实现 | 双工链路已通；AFE 算法另说，Python 层跑不动 |
 
 ### 6.3 其他
 
