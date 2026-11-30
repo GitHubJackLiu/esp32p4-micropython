@@ -1,11 +1,17 @@
-// audio_duplex —— ESP32-P4 全双工 I2S（TX=ES8311 std, RX=ES7210 TDM）
+// audio_duplex —— ESP32-P4 全双工 I2S（TX/RX 都用 std 32bit stereo）
 //
 // 为什么需要这个 C 模块：
 //   machine.I2S 按 i2s_id 存单例，同 id 建第二个实例会 deinit 第一个，
 //   所以纯 Python 无法同时开 TX 与 RX。
-//   小智 box_audio_codec 的做法是同一 I2S channel 一次 i2s_new_channel()
-//   拿到 tx+rx 两个 handle：TX 配 std mode（给 ES8311），RX 配 TDM mode
-//   （给 ES7210 四路 ADC）。这里照搬该结构。
+//   这里一次 i2s_new_channel() 拿 tx+rx 两个 handle，共一个 channel。
+//
+// 为什么不用小智的 TX=std / RX=TDM 配置：
+//   小智 master 模式下给 TDM 配 bclk_div=8，但 IDF 5.5.2 的注释明确说
+//   bclk_div 只对 slave 生效。实测 master 下 TDM RX 按 4slot 自己算 BCLK，
+//   与 std TX 的 BCLK 不一致 → RX 无数据、readinto() 永久阻塞。
+//   改用两边都 std 32bit stereo：64 bit/frame 物理上等价于 ES7210 的
+//   4slot × 16bit TDM，BCLK 两边自然一致（单工已验证此骗法可行）。
+//   TX 侧 write() 把 16bit PCM 左移 16 位转成 32bit，ES8311 Philips 取高 16 位。
 //
 // 硬件（板级参数由 init() 传入，不硬编码）：
 //   MCLK = GPIO13, BCLK = GPIO12, WS = GPIO10
@@ -25,8 +31,8 @@
 #include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "driver/i2s_std.h"
-#include "driver/i2s_tdm.h"
 
 #define TAG "audio_duplex"
 
@@ -36,7 +42,6 @@
 #define AUD_DEFAULT_WS_GPIO     10
 #define AUD_DEFAULT_DOUT_GPIO   9
 #define AUD_DEFAULT_DIN_GPIO    11
-#define AUD_TDM_SLOTS           4
 #define AUD_BITS                16
 #define AUD_DMA_DESC_NUM        8
 #define AUD_DMA_FRAME_NUM       256
@@ -96,9 +101,8 @@ static mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_ma
         { MP_QSTR_ws_gpio,        MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = AUD_DEFAULT_WS_GPIO} },
         { MP_QSTR_dout_gpio,      MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = AUD_DEFAULT_DOUT_GPIO} },
         { MP_QSTR_din_gpio,       MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = AUD_DEFAULT_DIN_GPIO} },
-        // 256 (=6.144MHz @24k) 对齐小智实测配置：TDM bclk_div=8 得 768kHz，
-        // 与 TX std stereo 的 24k*16*2=768kHz 一致，两者共用 BCLK 引脚。
-        { MP_QSTR_mclk_multiple,  MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 256} },
+        // 512 (=12.288MHz @24k) 与现有 ES8311 驱动默认系数一致。
+        { MP_QSTR_mclk_multiple,  MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 512} },
     };
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
@@ -124,15 +128,16 @@ static mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_ma
     esp_err_t err = i2s_new_channel(&chan_cfg, &self->tx_handle, &self->rx_handle);
     audio_duplex_check(err, "i2s_new_channel");
 
-    // ---- TX: std Philips stereo -> ES8311 ----
-    i2s_std_config_t std_cfg = {
+    // ---- TX: std Philips 32bit stereo -> ES8311 ----
+    // 32bit stereo 的 64 bit/frame 与 RX 侧一致，共用 BCLK 不会冲突。
+    i2s_std_config_t std_tx_cfg = {
         .clk_cfg = {
             .sample_rate_hz = (uint32_t)rate,
             .clk_src = I2S_CLK_SRC_DEFAULT,
             .mclk_multiple = (i2s_mclk_multiple_t)multiple,
         },
-        .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(
-            I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+            I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = (gpio_num_t)mclk,
             .bclk = (gpio_num_t)bclk,
@@ -146,26 +151,21 @@ static mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_ma
             },
         },
     };
-    err = i2s_channel_init_std_mode(self->tx_handle, &std_cfg);
+    err = i2s_channel_init_std_mode(self->tx_handle, &std_tx_cfg);
     if (err != ESP_OK) {
         audio_duplex_del_channels(self);
-        audio_duplex_check(err, "i2s_channel_init_std_mode");
+        audio_duplex_check(err, "i2s_channel_init_std_mode(tx)");
     }
 
-    // ---- RX: TDM Philips 4 slots -> ES7210 ----
-    // slot mask 0x0F = slot0..3 全开（MIC1/MIC3/MIC2/MIC4）
-    // 直接给数值而不用 I2S_TDM_SLOTx 宏：该宏在 IDF 5.5.2 的公开头里
-    // 位置不固定，0x0F 是 i2s_tdm_slot_mask_t 的位定义，等价且稳定。
-    i2s_tdm_config_t tdm_cfg = {
+    // ---- RX: std Philips 32bit stereo <- ES7210 的 4slot TDM ----
+    i2s_std_config_t std_rx_cfg = {
         .clk_cfg = {
             .sample_rate_hz = (uint32_t)rate,
             .clk_src = I2S_CLK_SRC_DEFAULT,
             .mclk_multiple = (i2s_mclk_multiple_t)multiple,
-            .bclk_div = 8,
         },
-        .slot_cfg = I2S_TDM_PHILIPS_SLOT_DEFAULT_CONFIG(
-            I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO,
-            (i2s_tdm_slot_mask_t)0x0F),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+            I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = (gpio_num_t)mclk,
             .bclk = (gpio_num_t)bclk,
@@ -179,10 +179,10 @@ static mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_ma
             },
         },
     };
-    err = i2s_channel_init_tdm_mode(self->rx_handle, &tdm_cfg);
+    err = i2s_channel_init_std_mode(self->rx_handle, &std_rx_cfg);
     if (err != ESP_OK) {
         audio_duplex_del_channels(self);
-        audio_duplex_check(err, "i2s_channel_init_tdm_mode");
+        audio_duplex_check(err, "i2s_channel_init_std_mode(rx)");
     }
 
     err = i2s_channel_enable(self->tx_handle);
@@ -198,7 +198,7 @@ static mp_obj_t audio_duplex_init(size_t n_args, const mp_obj_t *pos_args, mp_ma
     }
 
     self->inited = true;
-    ESP_LOGI(TAG, "init ok: rate=%d mclk_mult=%d tx(std)->GPIO%d rx(tdm4)<-GPIO%d",
+    ESP_LOGI(TAG, "init ok: rate=%d mclk_mult=%d tx(std32)->GPIO%d rx(std32)<-GPIO%d",
              rate, multiple, dout, din);
     return mp_const_none;
 }
@@ -210,11 +210,27 @@ static mp_obj_t audio_duplex_write(mp_obj_t buf_in) {
     mp_buffer_info_t bufinfo;
     mp_get_buffer_raise(buf_in, &bufinfo, MP_BUFFER_READ);
 
+    // 输入是 int16 stereo PCM；转成 int32 stereo（样本左移 16 位）。
+    // ES8311 在 Philips 32bit slot 里取高 16 位，正好还原原样本。
+    size_t nsamples = bufinfo.len / 2;
+    size_t out_len = nsamples * 4;
+    uint8_t *out = (uint8_t *)heap_caps_malloc(out_len, MALLOC_CAP_8BIT);
+    if (out == NULL) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("i2s tx transform buffer"));
+    }
+    const int16_t *src = (const int16_t *)bufinfo.buf;
+    int32_t *dst = (int32_t *)out;
+    for (size_t i = 0; i < nsamples; i++) {
+        dst[i] = ((int32_t)src[i]) << 16;
+    }
+
     size_t written = 0;
-    esp_err_t err = i2s_channel_write(self->tx_handle, bufinfo.buf, bufinfo.len,
+    esp_err_t err = i2s_channel_write(self->tx_handle, out, out_len,
                                       &written, portMAX_DELAY);
+    heap_caps_free(out);
     audio_duplex_check(err, "i2s_channel_write");
-    return MP_OBJ_NEW_SMALL_INT(written);
+    // 返回消耗的 16bit 字节数，保持与 Python 侧 tone() 长度一致
+    return MP_OBJ_NEW_SMALL_INT(written / 2);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(audio_duplex_write_obj, audio_duplex_write);
 
@@ -255,8 +271,8 @@ static mp_obj_t audio_duplex_info(void) {
     mp_obj_t d = mp_obj_new_dict(4);
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_ready),
         mp_obj_new_bool(audio_duplex_obj.inited));
-    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_tx_mode), MP_ROM_QSTR(MP_QSTR_std));
-    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_rx_mode), MP_ROM_QSTR(MP_QSTR_tdm4));
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_tx_mode), MP_ROM_QSTR(MP_QSTR_std32));
+    mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_rx_mode), MP_ROM_QSTR(MP_QSTR_std32));
     mp_obj_dict_store(d, MP_ROM_QSTR(MP_QSTR_bits), MP_OBJ_NEW_SMALL_INT(AUD_BITS));
     return d;
 }

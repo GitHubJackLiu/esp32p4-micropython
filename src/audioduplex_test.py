@@ -30,15 +30,15 @@ def run(seconds=3, freq=500, amp=0.5):
         rate=24000,
         mclk_gpio=a["mclk"], bclk_gpio=a["bclk"], ws_gpio=a["lrck"],
         dout_gpio=a["dout"], din_gpio=a["din"],
-        mclk_multiple=256,
+        mclk_multiple=512,
     )
     print("[i] duplex:", duplex.info())
 
-    # 2) 配置 ES8311 播放侧（6.144MHz 系数档）
+    # 2) 配置 ES8311 播放侧（12.288MHz，与 mclk_multiple=512 一致）
     i2c = I2C(b["id"], scl=Pin(b["scl"]), sda=Pin(b["sda"]),
               freq=b.get("freq", 400_000))
     dac = ES8311(i2c, pa_pin=a["pa_enable"])
-    dac.init_duplex()
+    dac.init()                 # 默认 512 倍系数，与 duplex 的 mclk_multiple=512 一致
     dac.set_volume_db(-6)
 
     # 3) 配置 ES7210 录音侧（四麦 TDM）
