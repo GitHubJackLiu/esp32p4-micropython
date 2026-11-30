@@ -175,6 +175,28 @@ jobs:
           echo "--- 补丁结果 ---"
           grep -n "MICROPY_I2S_MCLK_PATCH" "$MP_DIR/ports/esp32/machine_i2s.c" | head -4
 
+      - name: 拉取 esp-sr 组件（AEC 用）
+        run: |
+          # esp-sr 是 IDF 组件管理器依赖（espressif/esp-sr），不在 IDF 源码里。
+          # 我们在项目目录下写一份 idf_component.yml 声明依赖，
+          # CMake configure 阶段由组件管理器自动拉 esp-sr + esp-dl + dl_fft
+          # + cjson 等全部依赖到 managed_components/。
+          #
+          # 版本钉死 2.4.7（与小鱼参考的小智固件一致，且确认支持 P4 rev1）。
+          # 只用其中的纯 AEC API（esp_aec.h），不需要 model 分区与唤醒词模型。
+          #
+          # 【重要】本项目（micropython/ports/esp32）本身没有 idf_component.yml，
+          # 写入后组件管理器会把整个项目当作一个组件处理，可能引起
+          # REQUIRES 变化。若这步出问题，回退方案是把 esp-sr 手动 clone
+          # 到 components/ 并在 main 组件 REQUIRES 里加 esp-sr。
+          PROJECT="$MP_DIR/ports/esp32"
+          cat > "$PROJECT/idf_component.yml" <<'YAML'
+          dependencies:
+            espressif/esp-sr: "==2.4.7"
+          YAML
+          echo "[i] 已写入 $PROJECT/idf_component.yml:"
+          cat "$PROJECT/idf_component.yml"
+
       - name: 注入 IDF 组件依赖（供 cmodules 使用）
         run: |
           # MicroPython 的 main 组件 REQUIRES 里没有 esp_lcd / esp_ldo，
@@ -189,7 +211,10 @@ jobs:
           # 只加 esp_lcd：esp_ldo_regulator.h 由 driver 组件传递提供
           # （Waveshare BSP 的 CMakeLists 也只 REQUIRES driver + esp_lcd），
           # 硬写 esp_ldo 会报 Failed to resolve component 'esp_ldo': unknown name。
-          sed -i 's/^list(APPEND IDF_COMPONENTS$/list(APPEND IDF_COMPONENTS esp_lcd/' "$F"
+          #
+          # espressif__esp-sr：audio_duplex / 后续 AEC C 模块要 include
+          # esp_aec.h，组件名按组件管理器的命名规则是 espressif__esp-sr。
+          sed -i 's/^list(APPEND IDF_COMPONENTS$/list(APPEND IDF_COMPONENTS esp_lcd espressif__esp-sr/' "$F"
           echo "[i] 注入结果："
           grep -n "^list(APPEND IDF_COMPONENTS" "$F" | head -2
 
