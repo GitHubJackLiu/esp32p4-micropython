@@ -9,9 +9,11 @@
   [5] 月    bit0-3=个位  bit4=十位
   [6] 年    bit0-3=个位  bit4-7=十位（基准 2000）
 
-注意：本芯片在 referCode 中挂在**独立 I2C 总线**（SDA=31 / SCL=30 / 100kHz），
-并非板载的 8/7 总线。接入时总线对象由调用方传入，驱动本身不关心是第几条总线。
+注意：本芯片挂**辅助 I2C 总线**（SDA=31 / SCL=30 / 100kHz），与 IP2369 同一条。
+总线对象由调用方传入，驱动本身不关心是第几条总线。
 """
+
+from . import RTC, register
 
 ADDR_DEFAULT = 0x68
 REG_TIME = 0x00
@@ -21,7 +23,8 @@ class BQ32002Error(Exception):
     pass
 
 
-class BQ32002:
+@register("bq32002")
+class BQ32002(RTC):
     def __init__(self, i2c, addr=ADDR_DEFAULT):
         self.i2c = i2c
         self.addr = addr if addr is not None else ADDR_DEFAULT

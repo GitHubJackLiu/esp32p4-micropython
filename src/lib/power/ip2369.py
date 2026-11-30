@@ -10,8 +10,10 @@
   2. 电量百分比用 7.00V~8.38V（2S 锂电）线性映射，并做 10 点滑动平均
 
 I2C 地址：手册给的是 8bit 地址 0xEA/0xEB，7bit 为 0x75。
-本芯片与原工程共用**辅助 I2C 总线**（SDA=31 / SCL=30 / 100kHz）。
+本芯片与原工程共用**辅助 I2C 总线**（SDA=31 / SCL=30 / 100kHz），与 BQ32002 同一条。
 """
+
+from . import Charger, register
 
 ADDR_DEFAULT = 0x75
 
@@ -23,7 +25,8 @@ BIT_CHARGING = 5
 BIT_FULL = 4
 
 
-class IP2369:
+@register("ip2369")
+class IP2369(Charger):
     def __init__(self, i2c, addr=ADDR_DEFAULT, v_min=7.00, v_max=8.38, window=10):
         self.i2c = i2c
         self.addr = addr if addr is not None else ADDR_DEFAULT
