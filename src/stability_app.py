@@ -42,6 +42,61 @@ F14 = lv.font_montserrat_14
 F16 = lv.font_montserrat_16
 F24 = lv.font_montserrat_24
 
+# 仪表盘指示条：橙色。arc 不支持渐变填充（lv_draw_arc_dsc_t 只有单个
+# color 字段，set_style_bg_grad_* 对 ARC 无效），要渐变只能拆成多段
+# 固定颜色的弧去拼，收益不值这个复杂度。
+ORANGE = 0xFF9500
+
+
+def _pick_font(candidates, fallback):
+    """挑第一个编进固件的字号。
+
+    lv_conf 里只有部分 montserrat 字号会被编进来，直接写
+    lv.font_montserrat_48 在没编的固件上是 AttributeError。
+    这里按大→小依次试，选中的字号写进启动日志，换固件后一眼能看出
+    到底用上了哪个。
+    """
+    for name in candidates:
+        f = getattr(lv, name, None)
+        if f is not None:
+            return f, name
+    return fallback, "fallback"
+
+
+# 中心大数字：800 圆屏的视觉主体。用离线生成的 64px 位图字体
+# （src/fonts/num64.bin，只含 0-9，8KB，binfont_create_from_buffer 加载）。
+#
+# 不要用 set_style_transform_scale() 放大 F24：那是让 LVGL 每次绘制都
+# 重新采样放大后的位图，实测 fps 从 20 掉到 3，而且放大后是糊的。
+# 真字体 + 4bpp 灰度 = 既清晰又不额外开销。
+F_BIG, F_BIG_NAME = _pick_font(
+    ("font_montserrat_48", "font_montserrat_40", "font_montserrat_36",
+     "font_montserrat_32", "font_montserrat_28"), F24)
+
+NUM_FONT_PATH = "/fonts/num64.bin"
+_num_font = {"obj": None, "buf": None, "name": None}   # buf 必须一直持有，否则被 GC 后字模就野了
+
+
+def _load_num_font():
+    """加载 64px 数字字体。文件缺失就退回固件里能用的最大字号。"""
+    if _num_font["obj"] is not None:
+        return _num_font["obj"]
+    try:
+        with open(NUM_FONT_PATH, "rb") as f:
+            buf = f.read()
+        obj = lv.binfont_create_from_buffer(buf, len(buf))
+        _num_font["buf"] = buf          # 保引用
+        _num_font["obj"] = obj
+        _num_font["name"] = "num64 64px"
+        print("[stab] num64 loaded: %d bytes" % len(buf))
+        return obj
+    except Exception as e:
+        print("[stab] num64 unavailable (%s), fallback %s" % (e, F_BIG_NAME))
+        _num_font["obj"] = F_BIG
+        _num_font["name"] = F_BIG_NAME
+        return F_BIG
+
+
 WAVE_N = 36
 WAVE_W = 468
 WAVE_H = 88
@@ -54,8 +109,10 @@ ANIM_MS = 16            # 动画节拍，与 LVGL 刷新定时器同周期（16m
                         # 平均多等半个周期，实测就是 30Hz 封顶的原因。
 REFR_MS = 16            # LVGL 刷新定时器周期。默认 LV_DEF_REFR_PERIOD=33ms，
                         # 这是 30fps 的硬上限，不压下来节拍调到多少都没用。
-GAUGE_EVERY = 10        # 大仪表盘每 10 帧更新一次 → 160ms（与 33ms×4 等价）。
-                        # 盘面单次 11.5ms，若跟着 60Hz 一起刷会吃掉 60% CPU。
+GAUGE_EVERY = 5         # 大仪表盘每 5 帧更新一次 → 标称 80ms，实测约 104ms。
+                        # 原来 10：一个 1.45s 的正弦周期只采到 7 个点，
+                        # 弧在过零点一步能跳掉 42% 量程，肉眼看是「一顿一顿」。
+                        # 改成 5 后一个周期 14 个点、单步最大 22%，代价约 +11% CPU。
 HUD_MS = 500            # HUD 参数
 FLASH_MS = 300000       # statvfs 实测 193ms/次（LittleFS 遍历），绝不能高频调。
                         # 存储占用几分钟才变一点，5 分钟一次足够。
@@ -68,6 +125,11 @@ LOG_LINES_MAX = 100     # 攒满 100 行就重写文件，避免无限增大的�
 # GC 阈值不要动：实测把 gc.threshold 设小（8192）会让堆碎片化，
 # fps 从 22 掉到 7、cpu 94%，比自动 GC 差得多。默认 -1 最好。
 SPIKE_US = 30000        # 单次 timer_handler 超过 30ms 记为一次尖峰
+
+# 开机自动响两声（间隔 200ms，模拟连按），用来量 I2S 写入耗时。
+# 第二声是关键：上一段还没放完，缓冲剩余空间不足时 write 会阻塞多久。
+# 验证完把这个元组改成 () 即可关掉。
+BEEP_SELFTEST_MS = ()      # 要复测就填 (2500, 2700)，空元组=关闭
 
 NOTE_NAMES = ("D4", "E4", "F4", "G4", "A4", "B4")
 NOTE_HZ = [293.66, 329.63, 349.23, 392.00, 440.00, 493.88]
@@ -149,6 +211,13 @@ def _hms(sec):
 TONES_FILE = "/tones.bin"
 TONE_MS = 250
 TONE_RATE = 24000
+# I2S 发送缓冲必须**大于一整段音色**，否则 write() 阻塞。
+# 250ms / 24kHz / stereo int16 = 6000 帧 × 4B = 24 KB，原来 ibuf 只有 8 KB，
+# 多出的 16 KB 只能边放边等 → 按键回调（在 lv.timer_handler 里）卡约 200ms，
+# 屏幕看起来就是"按一下顿一下"。
+# 给到 64 KB（约 2.7 段）后整段一次拷进 DMA 立刻返回，连按也不再阻塞；
+# 32 KB 只够 1.3 段，紧接着按第二下仍会卡 120~200ms。
+TONE_IBUF = 65536
 
 
 def _load_tones():
@@ -178,9 +247,18 @@ def _init_audio():
         dac = audio.create("es8311", i2c, pa_pin=a["pa_enable"])
         dac.init(rate=TONE_RATE)
         dac.set_volume_pct(70)
-        tx = audio.i2s_tx(rate=TONE_RATE)
+        ibuf = TONE_IBUF
+        try:
+            tx = audio.i2s_tx(rate=TONE_RATE, ibuf=ibuf)
+        except Exception as e:
+            ibuf = 8192
+            print("[stab] ibuf %d rejected (%s), fallback %d"
+                  % (TONE_IBUF, e, ibuf))
+            tx = audio.i2s_tx(rate=TONE_RATE, ibuf=ibuf)
+        print("[stab] i2s ibuf %d B, tone payload %d B"
+              % (ibuf, TONE_RATE * 4 * TONE_MS // 1000))
 
-        state = {"tones": None}
+        state = {"tones": None, "write_max": 0}
 
         def warm():
             t0 = time.ticks_ms()
@@ -192,10 +270,18 @@ def _init_audio():
             tones = state["tones"]
             if tones is None:
                 return
+            buf = tones[idx % len(tones)]
+            t0 = time.ticks_us()
             try:
-                tx.write(tones[idx % len(tones)])
+                tx.write(buf)
             except Exception:
-                pass
+                return
+            dt = time.ticks_diff(time.ticks_us(), t0)
+            if dt > state["write_max"]:
+                state["write_max"] = dt
+                # 这段落在 LVGL 事件回调里，超过一帧就是按键卡顿
+                print("[stab] beep write %.1f ms (%d B)"
+                      % (dt / 1000.0, len(buf)))
 
         print("[stab] music box ready: %d notes, %dHz volume 70%%"
               % (len(NOTE_HZ), TONE_RATE))
@@ -268,7 +354,7 @@ def _build(scr):
         arc.set_style_arc_width(14, lv.PART.MAIN)
         arc.set_style_arc_color(lv.color_hex(0x142C3E), lv.PART.MAIN)
         arc.set_style_arc_width(14, lv.PART.INDICATOR)
-        arc.set_style_arc_color(lv.color_hex(CYAN), lv.PART.INDICATOR)
+        arc.set_style_arc_color(lv.color_hex(ORANGE), lv.PART.INDICATOR)
         arc.set_style_arc_rounded(True, lv.PART.INDICATOR)
     except Exception:
         pass
@@ -293,7 +379,8 @@ def _build(scr):
     w["scale"] = scale
 
     # ---- 中心数值 / 单位 / 峰值 ----
-    gval = _txt(scr, "00", 320, 275, 160, 60, WHITE, F24,
+    # 64px 位图字体，行高约 78，框高给 80 免得上下被裁。
+    gval = _txt(scr, "00", 310, 262, 180, 80, WHITE, _load_num_font(),
                 lv.TEXT_ALIGN.CENTER)
     w["gval"] = gval
     w["gunit"] = _txt(scr, "SYSTEM LOAD", 240, 392, 320, 22, DIM, F14,
@@ -441,7 +528,7 @@ def run():
         "busy_us": 0, "render_us": 0, "render_max": 0, "spikes": 0,
         "fill_us": 0, "fill_n": 0, "hud_us": 0, "hud_n": 0,
         "p_rend_us": 0, "p_rend_n": 0, "p_refr": 0,
-        "cpu": 0, "gfx": 0,
+        "beep_tested": 0, "cpu": 0, "gfx": 0,
         "flash_pct": -1, "flash_free": -1, "flash_due": True, "log_lines": 0,
         "t_anim": time.ticks_ms(), "t_hud": time.ticks_ms(),
         "t_flash": time.ticks_ms(), "t_fps": time.ticks_ms(),
@@ -493,6 +580,8 @@ def run():
 
     print("[stab] running: gauge+wave %dHz, audio=%s"
           % (1000 // ANIM_MS, audio_ok))
+    print("[stab] center font %s, gauge every %d ticks"
+          % (_num_font["name"] or F_BIG_NAME, GAUGE_EVERY))
     print("[stab] keys: %s" % " ".join(NOTE_NAMES))
 
     # ---- 堆信息（GC 走 MicroPython 自动策略，不干预）----
@@ -513,6 +602,13 @@ def run():
             s["spikes"] += 1
         s["loop"] += 1
         now = time.ticks_ms()
+
+        if s["beep_tested"] < len(BEEP_SELFTEST_MS) and \
+                time.ticks_diff(now, s["start"]) >= \
+                BEEP_SELFTEST_MS[s["beep_tested"]]:
+            idx = s["beep_tested"]
+            s["beep_tested"] += 1
+            beep(idx)                     # 看 beep write 日志
 
         # ---- 仪表盘 + 波形（自动刷新）----
         if time.ticks_diff(now, s["t_anim"]) >= ANIM_MS:
