@@ -41,6 +41,12 @@
 #define DSI_LANES      2
 #define DSI_MBPS       1500
 #define DPI_CLK_MHZ    80
+// 帧缓冲数。2 = 双缓冲，与 LVGL 的 DIRECT 双缓冲配合：
+// LVGL 直接用 fbs[0]/fbs[1] 当绘制缓冲，内部 sync_areas 保证两块内容一致，
+// flush 时把当前 buffer 指针交给驱动，驱动识别「指针在 fb 内」后只回写
+// cache 并切 cur_fb_index（DMA 帧边界生效，不撕裂）。
+// 注意：自建双缓冲（自己 memcpy 到后台 fb）必须同时写两块，否则内容分叉，
+// 会出现画面回退/控件闪烁 —— 这是之前踩过的坑。
 #define FB_COUNT       2
 
 // 背光 PWM（对应 BSP 的 LEDC 配置）
@@ -338,16 +344,15 @@ esp_err_t dsi_draw_bitmap_sync(int x0, int y0, int x1, int y1, const void *buf) 
     return err;
 }
 
-// 取 DPI 帧缓冲指针。双缓冲时 fbs[0]/fbs[1] 各 1.28 MB，在 PSRAM。
+// 取 DPI 帧缓冲指针。当前 FB_COUNT = 1，只填 *fb0。
 //
-// 【为什么需要这个】
+// 【保留此接口的原因】
 // IDF 的 dpi_panel_draw_bitmap 有两种路径：
 //   1. 传进来的 buf 不在任何 fb 范围内 -> 拷贝进 fbs[cur_fb_index]，
-//      也就是拷进**正在被扫描**的那块，等于没有双缓冲
+//      也就是拷进**正在被扫描**的那块
 //   2. buf 落在某个 fb 范围内 -> 只做 cache 回写，并把 cur_fb_index 指到那块，
 //      真正的切换发生在 DMA 传输完成中断（帧边界），所以不撕裂
-// 想让双缓冲生效，必须走路径 2：上层把内容写进「后台」fb，再把那块 fb 的
-// 指针连同脏矩形传给 dsi_draw_bitmap_sync()。
+// 将来若要改多 fb，需要走路径 2，且脏区必须同时写进所有 fb，否则会分叉。
 esp_err_t dsi_get_fbs(void **fb0, void **fb1) {
     if (!s_ctx.ready) {
         return ESP_ERR_INVALID_STATE;
