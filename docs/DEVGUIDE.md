@@ -163,7 +163,7 @@ dsi_panel.lvgl_init(buf_lines)         # display.init() 内部调
 |---|---|---|---|
 | `os.statvfs("/")` | **193 ms** | 每 500 ms 刷一次存储占用 | 缓存结果，5 分钟一次 |
 | `lv.line` 指针（`set_line_needle_value`） | **24 ms** | 每帧跟着数值动 | 别用指针；arc 的 INDICATOR 弧段就是指示 |
-| 写文件 `open(...,"a")` | **199 ms** | 每 60 秒记一条日志 | 5 分钟一次，攒 100 行重写 |
+| 写文件 `open(...,"a")` | **40–224 ms**（擦块时最长） | 每 10 秒记一条日志 | 内部 flash 攒批/降到 1 分钟一次；高频日志写 TF 卡（p99 12.8 ms，不超帧）。详见 §9.5 |
 | ADC 后面接 `sleep_ms(2)` | 6 ms / 3 次 | 为"稳定"插延时 | 直接连读 4 次取平均，0.58 ms |
 
 **为什么指针这么贵**：`lv.line` 的脏区是**两端点外接矩形**。指针一动，
@@ -626,8 +626,8 @@ import bench_gauge; bench_gauge.run(20)      # 各刷新场景的纯渲染耗时
 | 界面卡住不动 | 主循环没调 `tick()` | 每轮 `display.tick()` |
 | 全屏动画只有 ~37 fps | flush 带宽，80 行 × 10 块同步刷 | 改局部刷新，别整屏重画 |
 | 大量控件以为会崩 | 误判，实测 600 个正常 | 内存不是瓶颈，看 §9.2 第二条 |
-| 隔一会儿顿一下 | 主循环混进同步阻塞（statvfs 193 ms / 指针 24 ms / 写文件 199 ms） | 见 §2.5 排查表 |
-| 每整分钟闪一下 | 写 `/stability.log` 阻塞 199 ms，DSI 出图被打断 | 拉长到 5 分钟，别紧跟 statvfs |
+| 隔一会儿顿一下 | 主循环混进同步阻塞（statvfs 193 ms / 指针 24 ms / 写文件 40–224 ms） | 见 §2.5 排查表 |
+| 写文件时屏幕**闪青蓝色**（白字瞬时消失、底色变青） | 写 flash 前 IDF 调 `spi_flash_disable_interrupts_caches_and_other_cpu()` 关 L2 cache，`app_main` 与代码在 flash/PSRAM 上取不到，**最重要的**是 DPI 的 fb 在 PSRAM 里也读不到 → DSI 断流，屏上残留青蓝色 | 让 `SPI_FLASH_CACHE_NO_DISABLE=1`：`CONFIG_SPIRAM_XIP_FROM_PSRAM=y`（连带 `SPIRAM_FETCH_INSTRUCTIONS` / `SPIRAM_RODATA`），并配 HEX 模式 / 200 MHz / L2 256 KB / 128B 行。详见 §9.5 |
 | `gc.threshold` 设小后 fps 崩到 7 | 堆碎片化，分配变慢 | 别动，默认 -1 交给自动 GC |
 | 仪表盘刻度与进度弧错位 | scale 的 `rotation` 起点写反 | 与 arc 同起点：`set_rotation(135)` + `angle_range(270)` |
 | 帧率卡在 26–27 上不去 | 刷新定时器还是默认 33 ms（硬上限 30 fps） | `disp.get_refr_timer().set_period(16)`，见 §2.6 |
@@ -685,11 +685,70 @@ font = lv.binfont_create_from_buffer(_buf, len(_buf))
 
 ---
 
+### 9.5 写 flash 与显示共存（青屏的完整闭环）
+
+**现象**：界面稳定跑着，一旦 `open(..., "w")` 写 LittleFS，整屏瞬间变青蓝色、文字消失，几十到两百毫秒后自己恢复。改 `FILE_LOG_MS` 只改变发生频率，不改变现象。
+
+**因果链**
+
+```
+Python open/write
+  → littlefs 擦块 / prog
+  → spi_flash_write
+  → spi_flash_disable_interrupts_caches_and_other_cpu()   ← 关键
+      关 L1+L2 cache，并让另一个核自旋
+  → app 的 .text/.rodata 在 flash 上 → 取指失败
+  → DPI 的 framebuffer 在 PSRAM 里 → L2 关了也读不到
+  → GDMA 拉不到像素 → DSI 无输出 → 面板显示残留数据（青蓝）
+```
+
+是否走这一步由 Kconfig 决定：
+
+```
+SPI_FLASH_CACHE_NO_DISABLE = AUTO_SUSPEND || (SPIRAM_FETCH_INSTRUCTIONS && SPIRAM_RODATA)
+                             || APP_BUILD_TYPE_RAM
+```
+
+默认板配置三项全否 → 值为 0 → **每次写 flash 都关 cache**。所以这不是 LVGL、不是双缓冲、不是 LittleFS 参数的问题，前面几轮调 `progsize` / 换 fb 数量都改不动它。
+
+**修复**（`boards/ESP32_P4_WS34/sdkconfig.board`）
+
+```
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y     # 自动 select 下面两项 + FLASH_LOAD_TO_PSRAM
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+# 配套：CONFIG_SPIRAM_MODE_HEX / 200MHz / CACHE_L2_256KB / LINE_128B
+```
+
+代价：PSRAM 少约 4.1 MB。
+
+> ⚠️ 只加 `SPIRAM_XIP_FROM_PSRAM` 一项实测**仍然青屏**，必须把 HEX / 200 MHz / L2 256 KB / 128B 行一起对齐（照 `referCode` 那份 IDF 工程抄），否则 PSRAM 取指带宽不够、照样断流。
+
+**修复后还剩什么**
+
+| 操作 | 实测耗时 | 是否超一帧（16.7 ms） | 现象 |
+|---|---|---|---|
+| NVS `commit()` | 最大 14.7 ms | 否 | 无感 |
+| LittleFS 追加 1 行 | 44 – 224 ms | 是 | 掉 2–3 帧，**不再青屏** |
+| TF 卡追加（32 GB FAT32） | p50 2.9 ms / p99 12.8 ms，100 次 0 超帧 | 否 | 无感 |
+
+- `statvfs("/")` 单次 193 ms，属于同一类阻塞，同样会顿一下（现在靠 5 分钟一次 + 缓存规避）。
+- 产品结论：**闪青不是可接受缺陷，掉帧可以接受**。写 flash 只掉帧即达标。
+
+**应用层怎么用**
+
+1. 一次写文件控制在十几毫秒内；写 4 KB 以上必然超帧，别放在渲染循环里。
+2. 需要高频写日志 → 写 TF 卡（独立 SDMMC 控制器，写卡不关 cache、不动 PSRAM），实测 411 KB/s 写、336 KB/s 读。
+3. 必须写内部 flash 的配置类数据 → 优先 NVS `set_i32` + `commit()`（单条 ≤15 ms），或攒一批再落盘。
+4. `boot.py` 已用 `readsize=1024, progsize=1024` 重挂 LittleFS，写放大比默认小；再往下压收益有限（1024 与 256 实测差距 <2%）。
+
+---
+
 ## 10. 未完成 / 下一步
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 双缓冲 / 分块异步 flush | 未做 | 只在全屏 60 fps 有硬需求时上；当前 37 fps |
+| 双缓冲 | 已评估，回退单缓冲 | 两种都试过：DPI `num_fbs=2` 只能解决撕裂，但 LVGL 仍得先把脏区拷进后台 fb；`LV_DISPLAY_RENDER_MODE_DIRECT` 双缓冲数据正确，却因渲染/拷贝/flush 三条流抢 PSRAM 总线，render 31.2 ms、封顶 29.8 fps、CPU 96%。当前**单 fb + 内部 SRAM 绘制缓冲 + PARTIAL** 最优：render 2.02 ms、frame 12.11 ms、封顶 82.5 fps |
 | 长稳 24h | 未做 | 观察 `gc.mem_free()` 与 LVGL 是否缓慢下降 |
 | 电源自锁 / 长按关机 | 未做 | 骨架见 §6.3，接之前先确认不会把自己锁死断电 |
 | 音频流式播放 | 未做 | 长音频按 10–20 ms 分块 `write()` |
