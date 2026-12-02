@@ -189,6 +189,22 @@ jobs:
           echo "--- 补丁结果 ---"
           grep -n "MICROPY_I2S_MCLK_PATCH" "$MP_DIR/ports/esp32/machine_i2s.c" | head -4
 
+      - name: 给 machine_sdcard.c 打 DMA 对齐补丁
+        run: |
+          # IDF 的 sdmmc_read_sectors / sdmmc_write_sectors 在缓冲未按
+          # cache line（128B）对齐时，会用一块 512B 的临时缓冲逐扇区收发，
+          # 每次事务约 350us 固定开销。MicroPython 的 GC 堆只保证 8 字节
+          # 对齐，所以 os.mount 之后所有 f.read()/f.write() 都落在这条路径，
+          # 实测只有 1.35 MB/s 读 / 0.41 MB/s 写（40MHz 4-bit）。
+          #
+          # 补丁只在 MP 的块设备入口加一层：未对齐时经 32KB 内部对齐缓冲
+          # 多扇区搬运，让驱动走多块 DMA；已对齐时原路径不变。
+          # 锚点不匹配会以退出码 1 中止，避免 MicroPython 升级后静默改错。
+          python3 "${{ github.workspace }}/patches/fix_sd_alignment.py" \
+            "$MP_DIR/ports/esp32/machine_sdcard.c"
+          echo "--- 补丁结果 ---"
+          grep -n "MICROPY_SD_ALIGN_PATCH" "$MP_DIR/ports/esp32/machine_sdcard.c" | head -4
+
       - name: 拉取 esp-sr 组件（AEC 用）
         run: |
           # esp-sr 是 IDF 组件管理器依赖（espressif/esp-sr），不在 IDF 源码里。

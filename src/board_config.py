@@ -105,6 +105,10 @@ SDCARD = {
     "pwr_active_low": True,
     "ldo": 4,             # P4 内部 LDO_VO4 提供卡座 IO 电源（BSP 同款）
     "mount": "/sd",
+    # 固件已修（patches/fix_sd_alignment.py）：未对齐缓冲由 32KB 内部
+    # DMA 缓冲分块中转，应用层不再需要自己找对齐起点。
+    # 仅当换回未打补丁的固件时才需要置 True。
+    "align_probe": False,
 }
 
 # ============================================================

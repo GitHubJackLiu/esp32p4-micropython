@@ -1,38 +1,45 @@
 """TF 卡挂载与高速读写。
 
-## 为什么需要这个模块
+## 速度：固件已经处理，应用层不用管对齐
 
-ESP32-P4 的 SDMMC 用 DMA 搬数据，**缓冲必须 128 字节对齐**。
-MicroPython 的 GC 堆只保证 8 字节对齐，直接用 `f.read()/f.write()`
-会让驱动退化成「每扇区一次事务」，每次固定开销约 350 us：
+ESP32-P4 的 SDMMC 走 DMA，**缓冲必须 128 字节对齐**（一个 cache line）。
+IDF 在缓冲未对齐时会用一块只有 512 B 的临时缓冲**逐扇区**收发，
+每次事务约 350 us 固定开销——实测 1.35 MB/s 读 / 0.41 MB/s 写。
 
-| 路径 | 未对齐 | 128B 对齐 | 时钟 |
-|---|---|---|---|
-| FAT 读 | 1.35 MB/s | **11.8 MB/s** | 40 MHz |
-| FAT 写 | 0.41 MB/s | **5.2 MB/s** | 40 MHz |
-| 裸块读 | 1.45 MB/s | **16.7 MB/s** | 40 MHz |
+固件补丁 `patches/fix_sd_alignment.py` 已把这个问题在
+`machine_sdcard.c` 的块设备入口修掉：未对齐时经 32 KB 内部对齐缓冲
+多扇区搬运；已对齐时走原路径。所以现在 **`f.read()` / `f.write()`
+直接写就行，不需要任何特殊缓冲**：
 
-所以不是卡慢、也不是引脚少，就是缓冲没对齐。绕过办法有两个：
+| 路径 | 修之前 | 修之后（40 MHz, 4-bit） |
+|---|---|---|
+| FAT 读 | 1.35 MB/s | ~11.8 MB/s |
+| FAT 写 | 0.41 MB/s | ~5.2 MB/s |
 
-  1. 只用本模块给的缓冲（`card.buffer()` + `readinto` / `write`）   ← 推荐
-  2. 单次搬运 >= 4 KB，且自己保证对齐
+本模块剩下的价值是三件事，与对齐无关：
 
-**小 IO 没必要用本模块**：一次读几百字节的配置，未对齐也只要 0.35 ms。
+  1. **上电与错误恢复**：GPIO45 控 AO3401，挂载失败自动 `deinit` 释放 host
+     （否则同一进程内再挂会 `ESP_ERR_INVALID_ARG`），支持 `power_cycle()`。
+  2. **缓冲复用**：`card.buffer(n)` 按尺寸缓存，省掉反复分配的 GC 压力。
+  3. **跨文件系统搬运**：`card.copy()` 一行完成 LittleFS ↔ SD。
+
+`align_probe=True` 是给「换回未打补丁的固件」留的兜底开关，
+会花约 71 ms 逐字节探测对齐起点，默认关闭。
 
 ## 用法
 
     import sdcard
-    card = sdcard.mount()                 # 自动上电 + 挂载 + 探测对齐
-    buf = card.buffer(65536)              # 128B 对齐的 memoryview，按尺寸缓存
+    card = sdcard.mount()                 # 上电 + 挂载
+    card.copy("/stability.log", "/sd/stability.log")
 
-    with open("/sd/log.bin", "rb") as f:
+    buf = card.buffer(65536)              # 可复用读缓冲（非必需）
+    with open("/sd/data.bin", "rb") as f:
         while True:
             n = f.readinto(buf)
             if not n:
                 break
             handle(buf[:n])
 
-    card.copy_in("/sd/a.bin", "/sd/b.bin")   # 大文件搬运，走对齐缓冲
     card.deinit()
 
 ## 供电
@@ -57,7 +64,7 @@ class Card:
     """已挂载的 TF 卡。所有大块读写都走对齐缓冲。"""
 
     def __init__(self, mount_point=None, freq=None, width=None,
-                 power_pin=None, power_active_low=None):
+                 power_pin=None, power_active_low=None, align_probe=None):
         cfg = SDCARD
         self.mount_point = mount_point or cfg.get("mount", "/sd")
         self.freq = freq or cfg.get("freq", 40_000_000)
@@ -65,6 +72,9 @@ class Card:
         self.power_pin = cfg.get("pwr", 45) if power_pin is None else power_pin
         self.power_active_low = (cfg.get("pwr_active_low", True)
                                  if power_active_low is None else power_active_low)
+        # 固件补丁已处理非对齐缓冲，默认不探测（省 71 ms）
+        self.align_probe = (cfg.get("align_probe", False)
+                            if align_probe is None else align_probe)
         self.sd = None
         self._bufs = {}          # size -> (backing bytearray, memoryview)
 
@@ -111,12 +121,13 @@ class Card:
         machine.Pin(self.power_pin, machine.Pin.OUT, value=self._on_level())
         time.sleep_ms(120)
 
-    # ---------------- 对齐缓冲 ----------------
+    # ---------------- 对齐缓冲（仅兜底用） ----------------
     def _probe_offset(self, backing):
         """在一段内存里找出 128B 对齐的起点。
 
-        用 8 KB 读来判断：对齐 ~0.9 ms，未对齐 ~5.7 ms，差 6 倍。
-        步长 8 是因为 m_malloc 保证 8 字节对齐；若判别不出来再用步长 4。
+        只有 align_probe=True（换回未打补丁的固件）时才需要。
+        用 8 KB 读判断：对齐 ~0.9 ms，未对齐 ~5.7 ms，差 6 倍。
+        步长 8 是因为 m_malloc 保证 8 字节对齐；判别不明显再用步长 4。
         """
         if self.sd is None:
             return 0
@@ -147,19 +158,27 @@ class Card:
         return off
 
     def buffer(self, nbytes=65536):
-        """返回 128B 对齐的 memoryview（按尺寸缓存，可直接复用）。"""
+        """返回可复用的 memoryview（按尺寸缓存）。
+
+        固件已处理对齐，这里只是省掉反复分配的 GC 压力；
+        align_probe=True 时才额外找对齐起点。
+        """
         if nbytes in self._bufs:
             return self._bufs[nbytes][1]
-        # 每次新分配的块基址不同，必须单独探一次
-        backing = bytearray(nbytes + ALIGN)
-        off = self._probe_offset(backing)
+        if self.align_probe:
+            # 每次新分配的块基址不同，必须单独探一次
+            backing = bytearray(nbytes + ALIGN)
+            off = self._probe_offset(backing)
+        else:
+            backing = bytearray(nbytes)
+            off = 0
         mv = memoryview(backing)[off:off + nbytes]
         self._bufs[nbytes] = (backing, mv)
         return mv
 
     # ---------------- 文件搬运 ----------------
     def read_into(self, path, buf, on_chunk=None):
-        """整文件读进内存（走对齐缓冲）。buf 必须是 card.buffer() 给的。"""
+        """整文件读进内存。buf 建议用 card.buffer() 复用，非必需。"""
         total = 0
         with open(path, "rb") as f:
             while True:
@@ -172,7 +191,7 @@ class Card:
         return total
 
     def write_file(self, path, data):
-        """一次性写入 bytes/memoryview。data 对齐时最快。"""
+        """一次性写入 bytes/memoryview。"""
         with open(path, "wb") as f:
             f.write(data)
 

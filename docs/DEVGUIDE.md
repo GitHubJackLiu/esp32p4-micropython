@@ -744,7 +744,7 @@ CONFIG_SPIRAM_RODATA=y
 
 ---
 
-### 9.6 TF 卡：128 字节对齐决定 6~12 倍吞吐
+### 9.6 TF 卡：128 字节对齐（固件层已修）
 
 **现象**：TF 卡能挂载、能读写，但顺序读只有 1.35 MB/s、写 0.41 MB/s，像是"卡很垃圾"。
 
@@ -765,26 +765,49 @@ MicroPython 的 GC 堆只保证 8 字节对齐，所以 `f.read()` / `f.write()`
 对齐后 8.85 MB/s ≈ 4-bit 20 MHz 理论值（10 MB/s）的 88%，说明这才是总线真实能力；
 40 MHz 再翻一倍。写只有 5 MB/s 是卡本身的编程时间，与总线无关。
 
-**怎么用**：不要自己管对齐，直接用 `lib/sdcard.py`：
+**已在固件层修掉**（`patches/fix_sd_alignment.py`，CI 编译前自动应用）
+
+退化发生在 IDF 的兜底分支（`components/sdmmc/sdmmc_cmd.c`）：临时缓冲只分配
+一个扇区，然后逐块收发：
+
+```c
+tmp_buf = heap_caps_malloc(block_size, MALLOC_CAP_DMA);      // 只有 512 B
+for (i = 0; i < block_count; i++) {
+    sdmmc_read_sectors_dma(card, tmp_buf, blk + i, 1, ...);  // 每扇区一次事务
+}
+```
+
+补丁不动 IDF，只在 MicroPython 的块设备入口（`machine_sdcard.c` 的
+`readblocks` / `writeblocks`）包一层：
+
+- 缓冲已 128 B 对齐 → 原路径直通，零开销
+- 未对齐 → 经一块 32 KB 内部 DMA 缓冲，按「多扇区」分块搬运
+
+MicroPython 的 FATFS 挂载同样走 blockdev 协议调这两个函数，所以改入口等价于
+覆盖了 Python 侧全部 SD 访问。补丁带锚点校验：MicroPython 升级后源码结构变化
+会以退出码 1 中止编译，不会静默改错。
+
+**应用侧怎么用**：直接写，不用管对齐。
 
 ```python
 import sdcard
-card = sdcard.mount()            # 上电 + 挂载 + 探测对齐（约 0.4 s）
-buf = card.buffer(65536)         # 128B 对齐 memoryview，按尺寸缓存
+card = sdcard.mount()          # 上电 + 挂载；失败自动 deinit 释放 host
 
-with open("/sd/log.bin", "rb") as f:
+with open("/sd/data.bin", "rb") as f:
     while True:
-        n = f.readinto(buf)      # 关键：写进对齐缓冲
-        if not n:
+        chunk = f.read(65536)  # GC 分配的缓冲未对齐也没关系
+        if not chunk:
             break
-        handle(buf[:n])
+        handle(chunk)
 
 card.copy("/stability.log", "/sd/stability.log")   # 跨文件系统搬运
-card.deinit()
 ```
 
-对齐起点的探测方式：在缓冲里按 8 字节步长试读 8 KB，对齐约 0.9 ms、未对齐约 5.7 ms，
-取最快的位置。实测一次 71 ms，可以接受；`buffer()` 按尺寸缓存，只探一次。
+`card.buffer(n)` 仍保留，但价值只剩「省掉反复分配的 GC 压力」；
+`align_probe=True` 是给**换回未打补丁的固件**留的兜底开关（71 ms 探一次对齐起点）。
+
+**验收**：`src/bench_sd.py` 打印的「对齐 / 未对齐」比值应 ≈ 1.0；
+若 ≈ 0.15，说明固件没打补丁。
 
 **顺带两个硬件事实**
 
@@ -796,8 +819,11 @@ card.deinit()
 
 **排查顺序**（下次再遇到"卡慢"）
 
-1. 先跑 `src/bench_sd.py`，看对齐/未对齐比值是否 6 倍以上 —— 是就别再折腾硬件。
-2. 比值接近 1 才去查：卡座供电（LDO4 / 外部 MOS）、4 条数据线是否都连通、`freq` 是否被卡协商降下来。
+1. 先跑 `src/bench_sd.py`，看「对齐 / 未对齐」比值：
+   - 比值 ≈ 1.0 → 补丁生效，别再折腾对齐
+   - 比值 ≈ 0.15 → 固件没打补丁（检查 CI 里 `fix_sd_alignment` 那一步是否成功）
+2. 补丁在位仍慢，才去查硬件：卡座供电（LDO4 / 外部 MOS）、4 条数据线是否都连通、
+   `freq` 是否被卡协商降下来。
 
 ---
 
