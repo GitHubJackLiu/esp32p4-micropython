@@ -43,3 +43,34 @@ CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 # esp32p4_less_v3/。本板 rev1.0 必须选后者，否则链接到 rev3 专用指令
 # （如 PIE/SIMD 变体）会在运行时异常。
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+
+# ---------------------------------------------------------------------------
+# 写 flash 时不关 cache —— 根治 DSI 青屏
+# ---------------------------------------------------------------------------
+# 现象：LittleFS 写文件（44~200ms）、擦除扇区时，整屏变纯青一两帧。
+#
+# 根因在 IDF 的 components/spi_flash/spi_flash_os_func_app.c:29：
+#     #define SPI_FLASH_CACHE_NO_DISABLE  (CONFIG_SPI_FLASH_AUTO_SUSPEND || \
+#                                          (CONFIG_SPIRAM_FETCH_INSTRUCTIONS && CONFIG_SPIRAM_RODATA) || \
+#                                          CONFIG_APP_BUILD_TYPE_RAM)
+# 只有这个宏为 0 时，才会定义 cache_disable() 并在每次 flash 写前调用
+# spi_flash_disable_interrupts_caches_and_other_cpu()。那一刻 L2 cache 关闭，
+# PSRAM（含 DPI 帧缓冲）不可访问，DSI 扫描断流 -> 面板输出青色。
+#
+# 打开 SPIRAM_XIP_FROM_PSRAM 后，app 的指令与 rodata 在启动时被拷到 PSRAM
+# 执行，flash 里不再有运行期要读的内容，于是写 flash 无需关 cache。
+# P4 的 Kconfig（esp_psram/esp32p4/Kconfig.spiram:67）里这三项是 select 关系：
+#     config SPIRAM_XIP_FROM_PSRAM
+#         select SPIRAM_FETCH_INSTRUCTIONS
+#         select SPIRAM_RODATA
+#         select SPIRAM_FLASH_LOAD_TO_PSRAM
+# 所以只写第一项即可，后三项为可读性显式标出。
+#
+# 参考工程 referCode/sdkconfig 正是这样配的：它保存参数（NVS）和写记录
+# （SPIFFS，带 page cache）都不闪，因为我们这边上述四项全缺。
+#
+# 代价：启动时多一次 flash->PSRAM 拷贝（固件约 2.6MB）；PSRAM 占用增加；
+# 写 flash 期间本任务不能访问 flash 里的常量（已由 XIP 机制保证）。
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
