@@ -7,7 +7,7 @@
 //   LCD_RST      = GPIO27
 //   LCD_BACKLIGHT= GPIO26   ★ 低电平有效（BSP 用 LEDC output_invert=1）
 //   MIPI PHY     = LDO 通道 3 @ 2500 mV
-//   DSI          = 2 lane @ 1500 Mbps，DPI 80 MHz，RGB565，num_fbs=1
+//   DSI          = 2 lane @ 1500 Mbps，DPI 80 MHz，RGB565，num_fbs=2（双缓冲）
 //   时序         = hbp20/hpw20/hfp40，vbp12/vpw4/vfp24
 //
 // 注意：本文件所有字符串字面量必须保持 ASCII。
@@ -41,7 +41,7 @@
 #define DSI_LANES      2
 #define DSI_MBPS       1500
 #define DPI_CLK_MHZ    80
-#define FB_COUNT       1
+#define FB_COUNT       2
 
 // 背光 PWM（对应 BSP 的 LEDC 配置）
 //   LEDC 10-bit / 5 kHz。BSP 用 output_invert=1，即 duty 值与引脚电平反相；
@@ -336,6 +336,23 @@ esp_err_t dsi_draw_bitmap_sync(int x0, int y0, int x1, int y1, const void *buf) 
     }
     ESP_LOGE(TAG, "draw_bitmap wait timeout at (%d,%d)-(%d,%d)", x0, y0, x1, y1);
     return err;
+}
+
+// 取 DPI 帧缓冲指针。双缓冲时 fbs[0]/fbs[1] 各 1.28 MB，在 PSRAM。
+//
+// 【为什么需要这个】
+// IDF 的 dpi_panel_draw_bitmap 有两种路径：
+//   1. 传进来的 buf 不在任何 fb 范围内 -> 拷贝进 fbs[cur_fb_index]，
+//      也就是拷进**正在被扫描**的那块，等于没有双缓冲
+//   2. buf 落在某个 fb 范围内 -> 只做 cache 回写，并把 cur_fb_index 指到那块，
+//      真正的切换发生在 DMA 传输完成中断（帧边界），所以不撕裂
+// 想让双缓冲生效，必须走路径 2：上层把内容写进「后台」fb，再把那块 fb 的
+// 指针连同脏矩形传给 dsi_draw_bitmap_sync()。
+esp_err_t dsi_get_fbs(void **fb0, void **fb1) {
+    if (!s_ctx.ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return esp_lcd_dpi_panel_get_frame_buffer(s_ctx.panel, FB_COUNT, fb0, fb1);
 }
 
 // dsi_panel.fill(color) —— 全屏填充 RGB565

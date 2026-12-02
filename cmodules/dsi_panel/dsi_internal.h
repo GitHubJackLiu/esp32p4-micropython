@@ -12,6 +12,12 @@
 // 详见 mod_dsi_panel.c 中该函数的实现注释。
 esp_err_t dsi_draw_bitmap_sync(int x0, int y0, int x1, int y1, const void *buf);
 
+// 取 DPI 帧缓冲指针（双缓冲时 fb0/fb1 各 1.28 MB，位于 PSRAM）。
+// 把内容写进「后台」fb 后，调 dsi_draw_bitmap_sync(x0,y0,x1,y1, 后台fb+偏移)，
+// 驱动会走「指针在 fb 内」的分支：只回写 cache 并切换 cur_fb_index，
+// 帧边界生效。返回非 ESP_OK 时上层应退回单缓冲路径。
+esp_err_t dsi_get_fbs(void **fb0, void **fb1);
+
 // 面板是否已完成 init()
 bool dsi_panel_is_ready(void);
 
