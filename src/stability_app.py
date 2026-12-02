@@ -24,7 +24,6 @@ import math
 import os
 import time
 
-import esp32
 import lvgl as lv
 
 import display
@@ -117,11 +116,15 @@ GAUGE_EVERY = 5         # 大仪表盘每 5 帧更新一次 → 标称 80ms，�
 HUD_MS = 500            # HUD 参数
 FLASH_MS = 300000       # statvfs 实测 193ms/次（LittleFS 遍历），绝不能高频调。
                         # 存储占用几分钟才变一点，5 分钟一次足够。
-LOG_MS = 10000          # 串口日志：10 秒一条，不碰文件系统
-FILE_LOG_MS = 300000    # 本轮关掉写文件，只测 NVS
-                        # 单测「读文件」是否闪屏。
-READ_PROBE_MS = 10 ** 9  # ⚠️ 实验：本轮关闭读探针，只测写
-NVS_PROBE_MS = 3000     # ⚠️ 实验：3 秒一次 NVS set+commit
+LOG_MS = 10000          # 串口统计行：10 秒一条，纯 print，不碰文件系统
+FILE_LOG_MS = 10000     # 落盘 /stability.log 的间隔（实测一次追加 40~45ms）。
+                        # 为什么卡：LittleFS 追加要擦块 + prog 4KB，耗时 40ms 以上，
+                        # 一帧预算是 16.7ms，这一下就顶掉 2~3 帧 → 肉眼「卡一下」。
+                        # 为什么只是卡不是青屏：CONFIG_SPIRAM_XIP_FROM_PSRAM 打开后
+                        # 写 flash 不再关 L2 cache，PSRAM 里的 DPI fb 一直可读，
+                        # DSI 不断流，所以只掉帧、不闪青。（见 sdkconfig.board）
+                        # 想更顺就把这里调到 60000（一分钟卡一下）；
+                        # 要彻底不卡，只能改成后台缓冲、开机/退出时一次落盘。
 LOG_LINES_MAX = 100     # 攒满 100 行就重写文件，避免无限增大的追加越来越慢
 # GC 交给 MicroPython 自动管理。实测手动调 gc.collect() 每次要 12ms，
 # 而调 gc.threshold() 反而会让堆碎片化（fps 22→7），所以两边都不碰。
@@ -340,37 +343,6 @@ def _flash_info():
         return -1, -1
 
 
-def _probe_read():
-    """实验用：三种读路径各测一次，打印耗时。
-    小文件 open/read/close、大文件整体读、目录列举。"""
-    out = []
-
-    t0 = time.ticks_us()
-    try:
-        with open("/touch_calib.json", "rb") as f:
-            n = len(f.read())
-        out.append("cfg%d=%.1f" % (n, time.ticks_diff(time.ticks_us(), t0) / 1000.0))
-    except OSError:
-        out.append("cfgERR")
-
-    t0 = time.ticks_us()
-    try:
-        with open("/stability.log", "rb") as f:
-            n = len(f.read())
-        out.append("log%d=%.1f" % (n, time.ticks_diff(time.ticks_us(), t0) / 1000.0))
-    except OSError:
-        out.append("logERR")
-
-    t0 = time.ticks_us()
-    try:
-        n = len(os.listdir("/"))
-        out.append("ls%d=%.1f" % (n, time.ticks_diff(time.ticks_us(), t0) / 1000.0))
-    except OSError:
-        out.append("lsERR")
-
-    print("[read]", " ".join(out))
-
-
 # ---------------------------------------------------------------- 界面
 def _build(scr):
     scr.set_style_bg_color(lv.color_hex(BG), 0)
@@ -567,17 +539,8 @@ def run():
         "t_anim": time.ticks_ms(), "t_hud": time.ticks_ms(),
         "t_flash": time.ticks_ms(), "t_fps": time.ticks_ms(),
         "t_log": time.ticks_ms(), "t_file": time.ticks_ms(),
-        "t_read": time.ticks_ms(),
-        "t_nvs": time.ticks_ms(), "nvs_cnt": 0,
         "start": time.ticks_ms(),
     }
-
-    # 实验：NVS 句柄（独立命名空间，不碰用户参数）
-    try:
-        nvs = esp32.NVS("stabbench")
-    except Exception as e:
-        nvs = None
-        print("[nvs] init fail %s" % e)
 
     # 文本缓存：set_text 相同内容 LVGL 仍会 invalidate 一次，
     # 而 HUD 的 10 个 label 分散在整屏，脏区一合并就是大面积重绘。
@@ -766,6 +729,9 @@ def run():
             s["render_max"] = 0
             s["spikes"] = 0
             print(msg)
+            # 落盘本身会卡 40ms 左右（擦块 + prog），这是 LittleFS 的固有代价，
+            # 不是 bug。已确认它不再引起 DSI 青屏，只是这一下掉 2~3 帧。
+            # 应用层要写文件时同理：写一次可以，别在渲染循环里连续写。
             if time.ticks_diff(now, s["t_file"]) >= FILE_LOG_MS:
                 s["t_file"] = now
                 t0 = time.ticks_us()
@@ -784,25 +750,7 @@ def run():
                 except Exception as e:
                     print("[stab] log write failed: %s" % e)
 
-        # ---- 实验：NVS commit 探针（对比 LittleFS，判断是否所有 flash 写都闪）----
-        if time.ticks_diff(now, s["t_nvs"]) >= NVS_PROBE_MS:
-            s["t_nvs"] = now
-            try:
-                t0 = time.ticks_us()
-                s["nvs_cnt"] += 1
-                nvs.set_i32("cnt", s["nvs_cnt"])
-                nvs.commit()
-                print("[nvs] commit %.1f ms" %
-                      (time.ticks_diff(time.ticks_us(), t0) / 1000.0))
-            except Exception as e:
-                print("[nvs] fail %s" % e)
-
-        # ---- 实验：文件读取探针（5 秒一次）----
-        if time.ticks_diff(now, s["t_read"]) >= READ_PROBE_MS:
-            s["t_read"] = now
-            _probe_read()
-
-        # 让出 1ms 给 IDF 的 WiFi/IDLE 任务，别用 5ms：
+        # ---- 让出 1ms 给 IDF 的 WiFi/IDLE 任务，别用 5ms：
         # 30Hz 时这 5ms 藏在空闲间隙里没人察觉，刷新周期压到 16ms 后
         # 它就直接计入每帧（16.6+5=21.6ms → 46fps 封顶），实测是 60Hz
         # 跑不到 60 的主因。
