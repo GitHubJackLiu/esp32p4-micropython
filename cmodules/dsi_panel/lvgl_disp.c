@@ -77,16 +77,29 @@ mp_obj_t dsi_lvgl_init(size_t n_args, const mp_obj_t *args) {
     } else {
         size_t bytes = (size_t)LVGL_HOR_RES * (size_t)lines * sizeof(uint16_t);
 
-        // 放 PSRAM：GRAM 只有几百 KB，放不下 125 KB 以上的绘制缓冲
-        s_buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (s_buf == NULL) {
-            ESP_LOGE(TAG, "[FAIL] PSRAM alloc %d bytes failed, free=%d", (int)bytes,
-                     (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-            mp_raise_msg(&mp_type_MemoryError,
-                         MP_ERROR_TEXT("LVGL draw buffer alloc failed"));
+        // 必须放内部 SRAM，不能放 PSRAM。
+        // DSI 是 video mode，硬件持续扫描这块内存往外送，CPU 不参与。
+        // 写 flash 时 IDF 会关中断和 cache，PSRAM 随之不可访问；缓冲若在
+        // PSRAM，DMA 立刻断流 -> 面板整屏青色（DSI underrun）。
+        // 参照 C 工程：buff_spiram = false，800x50 缓冲在内部 DMA RAM。
+        s_buf = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
+        if (s_buf != NULL) {
+            ESP_LOGI(TAG, "draw buffer %d lines, %d bytes @ %p (internal, free=%d)",
+                     lines, (int)bytes, s_buf,
+                     (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        } else {
+            ESP_LOGW(TAG, "internal alloc %d bytes failed (free=%d), fallback PSRAM",
+                     (int)bytes, (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            s_buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (s_buf == NULL) {
+                ESP_LOGE(TAG, "[FAIL] PSRAM alloc %d bytes failed, free=%d", (int)bytes,
+                         (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                mp_raise_msg(&mp_type_MemoryError,
+                             MP_ERROR_TEXT("LVGL draw buffer alloc failed"));
+            }
+            ESP_LOGW(TAG, "draw buffer in PSRAM, flash write will tear the panel");
         }
         s_buf_lines = lines;
-        ESP_LOGI(TAG, "draw buffer %d lines, %d bytes @ %p", lines, (int)bytes, s_buf);
 
         lv_tick_set_cb(lv_tick_cb);
 
