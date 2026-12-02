@@ -27,6 +27,7 @@ import time
 import lvgl as lv
 
 import display
+import font
 
 # ---------------------------------------------------------------- 配置
 BG = 0x04070D
@@ -74,27 +75,15 @@ F_BIG, F_BIG_NAME = _pick_font(
      "font_montserrat_32", "font_montserrat_28"), F24)
 
 NUM_FONT_PATH = "/fonts/num64.bin"
-_num_font = {"obj": None, "buf": None, "name": None}   # buf 必须一直持有，否则被 GC 后字模就野了
 
 
 def _load_num_font():
-    """加载 64px 数字字体。文件缺失就退回固件里能用的最大字号。"""
-    if _num_font["obj"] is not None:
-        return _num_font["obj"]
-    try:
-        with open(NUM_FONT_PATH, "rb") as f:
-            buf = f.read()
-        obj = lv.binfont_create_from_buffer(buf, len(buf))
-        _num_font["buf"] = buf          # 保引用
-        _num_font["obj"] = obj
-        _num_font["name"] = "num64 64px"
-        print("[stab] num64 loaded: %d bytes" % len(buf))
-        return obj
-    except Exception as e:
-        print("[stab] num64 unavailable (%s), fallback %s" % (e, F_BIG_NAME))
-        _num_font["obj"] = F_BIG
-        _num_font["name"] = F_BIG_NAME
-        return F_BIG
+    """加载 64px 数字字体，缺失时退回固件里能用的最大字号。
+
+    字模缓冲的生命周期交给 lib/font.py：LVGL 不拷贝数据、只存指针，
+    缓冲若是局部变量，GC 一跑字模就野了（花屏 / Load access fault）。
+    """
+    return font.load(NUM_FONT_PATH, fallback=F_BIG)
 
 
 WAVE_N = 36
@@ -587,7 +576,7 @@ def run():
     print("[stab] running: gauge+wave %dHz, audio=%s"
           % (1000 // ANIM_MS, audio_ok))
     print("[stab] center font %s, gauge every %d ticks"
-          % (_num_font["name"] or F_BIG_NAME, GAUGE_EVERY))
+          % (font.name(NUM_FONT_PATH, F_BIG_NAME), GAUGE_EVERY))
     print("[stab] keys: %s" % " ".join(NOTE_NAMES))
 
     # ---- 堆信息（GC 走 MicroPython 自动策略，不干预）----
