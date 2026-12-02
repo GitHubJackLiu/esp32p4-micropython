@@ -36,7 +36,7 @@
 | **触摸** | I2C | SDA=7，SCL=8，RST=23，INT=NC | GT911，0x5D 或 0x14，只能轮询 |
 | 音频输出 | I2S + I2C | MCLK=13，BCLK=12，LRCK=10，DOUT=9，PA=53 | ES8311 @0x18 |
 | 麦克风 | I2S + I2C | DIN=11 | ES7210 @0x40 |
-| TF 卡 | SDMMC 4-bit | CLK=43，CMD=44，D0–D3=39/40/41/42 | `ldo=` 待测 |
+| TF 卡 | SDMMC slot 0，4-bit | CLK=43，CMD=44，D0–D3=39/40/41/42，电源开关=45 | 卡座 VDD 经 AO3401（P-MOS）由 **GPIO45 低电平**导通；IO 电源取 P4 内部 LDO_VO4。实测 40 MHz + 128B 对齐缓冲：读 11.8 MB/s / 写 5.2 MB/s（见 DEVGUIDE §9.6） |
 | RTC | I2C | 同上总线 | BQ32002，地址待扫 |
 | 充电管理 | I2C | 同上总线 | IP2369，地址待扫 |
 | RS485 | UART | TX=5，RX=4 | 原工程用硬件半双工 |

@@ -43,7 +43,7 @@
 | 3 | 背光调光 | GPIO26 PWM | LEDC | `machine.PWM` | 🟢 | 极低 |
 | 4 | 音频输出 ES8311 | I2S: MCLK13/BCLK12/LRCK10/DOUT9，PA=53 | `esp_codec_dev` | `machine.I2S` + ES8311 寄存器驱动（I2C 0x18） | 🟡 | 中 |
 | 5 | 麦克风 ES7210 | I2S DIN=11，I2C 0x40 | `esp_codec_dev` | 同上，I2S RX + 寄存器配置 | 🟡 | 中 |
-| 6 | TF 卡 | SDMMC: CLK43/CMD44/D0-3=39-42 | `esp_vfs_fat_sdmmc_mount` | `machine.SDCard(slot=0, ...)`（1.29 支持 `ldo=`） | 🟢 | 低 |
+| 6 | TF 卡 | SDMMC slot 0: CLK43/CMD44/D0-3=39-42，电源开关 45 | `esp_vfs_fat_sdmmc_mount` | `machine.SDCard(slot=0, freq=40M)`；**必须用 128B 对齐缓冲**，见 `lib/sdcard.py` / DEVGUIDE §9.6 | 🟢 | 低 |
 | 7 | RTC BQ32002 | I2C（地址待扫） | 自写 C 驱动 | 纯 Python I2C（BCD 时间寄存器） | 🟡 | 低 |
 | 8 | 充电管理 IP2369 | I2C（地址待扫） | 自写 C 驱动 | 纯 Python I2C | 🟡 | 低 |
 | 9 | 电源自锁 | CTRL=46（拉高自锁） | GPIO | `machine.Pin` | 🟢 | 极低 |

@@ -87,15 +87,24 @@ I2S_AUDIO = {
 }
 
 # ============================================================
-# TF 卡：SDMMC 4-bit
-# MicroPython 1.29 起 machine.SDCard 支持 ldo= 参数（P4 SD 电源）
+# TF 卡：SDMMC slot 0（IOMUX 固定引脚）4-bit
+# 供电：GPIO45 -> AO3401（P 沟道 MOS）开关卡座 VDD，低电平导通。
+#       不驱动时引脚高阻，靠栅极下拉也是导通（实测吞吐相同），
+#       但要断电复位卡就必须显式控制，所以由 lib/sdcard.py 接管。
+# 速度：MUST 用 128B 对齐缓冲，否则驱动退化成单扇区事务，
+#       40 MHz 下 11.8 MB/s -> 1.35 MB/s（见 docs/DEVGUIDE.md §9.6）
 # ============================================================
 SDCARD = {
     "slot": 0,
+    "width": 4,
+    "freq": 40_000_000,   # = SDMMC_FREQ_HIGHSPEED；实测 40M 下 16.7 MB/s 裸块读
     "sck": 43,
     "cmd": 44,
     "data": (39, 40, 41, 42),
-    "ldo": None,   # 待实测确认；Waveshare 4.3 版本用 ldo=4
+    "pwr": 45,            # AO3401 栅极，低=导通
+    "pwr_active_low": True,
+    "ldo": 4,             # P4 内部 LDO_VO4 提供卡座 IO 电源（BSP 同款）
+    "mount": "/sd",
 }
 
 # ============================================================

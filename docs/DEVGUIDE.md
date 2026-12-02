@@ -744,6 +744,63 @@ CONFIG_SPIRAM_RODATA=y
 
 ---
 
+### 9.6 TF 卡：128 字节对齐决定 6~12 倍吞吐
+
+**现象**：TF 卡能挂载、能读写，但顺序读只有 1.35 MB/s、写 0.41 MB/s，像是"卡很垃圾"。
+
+**根因**：P4 的 SDMMC 走 DMA，**要求缓冲 128 字节对齐**（一个 cache line）。
+MicroPython 的 GC 堆只保证 8 字节对齐，所以 `f.read()` / `f.write()` 拿到的缓冲天然不对齐，
+驱动退化成**每扇区一次事务**，每次固定开销约 350 µs —— 于是吞吐与单次传输长度无关，
+调 `freq`、换 `width`、换更大的 chunk 都没用。
+
+同一块内存，只改起始偏移：
+
+| 路径 | 未对齐 | 128B 对齐 | 时钟 |
+|---|---|---|---|
+| 裸块读 `readblocks` | 1.45 MB/s | **16.7 MB/s** | 40 MHz |
+| FAT 读 `readinto` | 1.35 MB/s | **11.8 MB/s** | 40 MHz |
+| FAT 写 `write` | 0.41 MB/s | **5.2 MB/s** | 40 MHz |
+| 裸块读（20 MHz 对照） | 1.45 MB/s | 8.85 MB/s | 20 MHz |
+
+对齐后 8.85 MB/s ≈ 4-bit 20 MHz 理论值（10 MB/s）的 88%，说明这才是总线真实能力；
+40 MHz 再翻一倍。写只有 5 MB/s 是卡本身的编程时间，与总线无关。
+
+**怎么用**：不要自己管对齐，直接用 `lib/sdcard.py`：
+
+```python
+import sdcard
+card = sdcard.mount()            # 上电 + 挂载 + 探测对齐（约 0.4 s）
+buf = card.buffer(65536)         # 128B 对齐 memoryview，按尺寸缓存
+
+with open("/sd/log.bin", "rb") as f:
+    while True:
+        n = f.readinto(buf)      # 关键：写进对齐缓冲
+        if not n:
+            break
+        handle(buf[:n])
+
+card.copy("/stability.log", "/sd/stability.log")   # 跨文件系统搬运
+card.deinit()
+```
+
+对齐起点的探测方式：在缓冲里按 8 字节步长试读 8 KB，对齐约 0.9 ms、未对齐约 5.7 ms，
+取最快的位置。实测一次 71 ms，可以接受；`buffer()` 按尺寸缓存，只探一次。
+
+**顺带两个硬件事实**
+
+- 卡座 VDD 由 **GPIO45 → AO3401（P 沟道 MOS）** 开关，**低电平导通**。
+  不驱动时引脚高阻、靠栅极下拉也是导通（实测吞吐与驱动为 0 完全一致，1219 vs 1188 KB/s），
+  所以要断电复位卡（换卡、卡死恢复）必须显式控制。`lib/sdcard.py` 已接管。
+- 时钟用 `SDMMC_FREQ_HIGHSPEED`（40 MHz），与微雪 BSP 一致；BSP 同时用 P4 内部
+  **LDO_VO4** 给卡座 IO 供电，板级宏 `MICROPY_HW_SDMMC_LDO_CHAN_ID = 4` 已对齐。
+
+**排查顺序**（下次再遇到"卡慢"）
+
+1. 先跑 `src/bench_sd.py`，看对齐/未对齐比值是否 6 倍以上 —— 是就别再折腾硬件。
+2. 比值接近 1 才去查：卡座供电（LDO4 / 外部 MOS）、4 条数据线是否都连通、`freq` 是否被卡协商降下来。
+
+---
+
 ## 10. 未完成 / 下一步
 
 | 项 | 状态 | 说明 |
