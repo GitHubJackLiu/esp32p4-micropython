@@ -32,8 +32,6 @@
 #define LVGL_BUF_LINES_MIN 8
 #define LVGL_BUF_LINES_DEFAULT 80   // 800x80x2 = 125 KB（仅单缓冲回退路径使用）
 
-#define FB_BYTES ((size_t)LVGL_HOR_RES * LVGL_VER_RES * sizeof(uint16_t))
-
 static lv_display_t *s_disp = NULL;
 static void *s_buf = NULL;
 static int s_buf_lines = 0;
@@ -81,68 +79,51 @@ mp_obj_t dsi_lvgl_init(size_t n_args, const mp_obj_t *args) {
     if (s_disp != NULL) {
         ESP_LOGW(TAG, "display already created, reuse it");
     } else {
-        // ---- 主路径：DIRECT 双缓冲，直接用 DPI 的两块帧缓冲 ----
-        // LVGL 9 的 DIRECT 模式要求 draw buffer 与屏幕同尺寸；双缓冲时内部
-        // 有 sync_areas 机制（lv_refr.c），每帧渲染前会把「本帧不重绘的区域」
-        // 从正在显示的那块 lv_draw_buf_copy() 到即将渲染的那块，两块内容始终
-        // 一致 —— 这正是自建双缓冲容易漏掉的一步，漏了就会出现画面回退、
-        // 控件反复闪烁。flush 时只需把当前 buffer 指针交给驱动：驱动发现指针
-        // 落在 fb 范围内，就只做 cache 回写并把扫描切到这块 fb，切换在 DMA
-        // 帧边界生效，所以既不撕裂也不闪青。
-        // DPI 的两块 fb 各 1.28 MB 在 PSRAM，直接当 draw buffer 用，
-        // 同时省下内部 SRAM 那块 125 KB。
-        void *fb0 = NULL;
-        void *fb1 = NULL;
-        esp_err_t ferr = dsi_get_fbs(&fb0, &fb1);
+        // ---- 主路径：单缓冲 + 内部 SRAM 绘制，PARTIAL 模式 ----
+        // 实测（800x800 RGB565，PSRAM 带宽是唯一瓶颈）：
+        //   PARTIAL + 内部 SRAM 绘制缓冲 : render 2.5ms / frame 13.4ms / 71fps
+        //   DIRECT  + PSRAM 双帧缓冲     : render 31ms  / frame 33.6ms / 30fps
+        // DIRECT 慢的原因是三条数据流抢同一条 PSRAM 总线：渲染直接写 fb
+        // (1.28MB/帧) + LVGL sync_areas 每帧把脏区在 fb 之间再拷一份 +
+        // DSI 扫描读 fb (1.28MB/帧)，外加 XIP 指令取指。所以这里不用
+        // DIRECT 双缓冲；撕裂风险由「一帧只在 flush 时写一次」控制。
+        // （曾试过自建双缓冲：只把脏区写进后台 fb 会让两块内容分叉，
+        //   导致画面回退/控件闪烁，见 git 90a2438。）
+        size_t bytes = (size_t)LVGL_HOR_RES * (size_t)lines * sizeof(uint16_t);
+
+        // 内部 SRAM 优先：与 PSRAM 相比快一倍以上，且不占 PSRAM 带宽。
+        s_buf = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
+        if (s_buf != NULL) {
+            ESP_LOGI(TAG, "draw buffer %d lines, %d bytes @ %p (internal, free=%d)",
+                     lines, (int)bytes, s_buf,
+                     (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        } else {
+            ESP_LOGW(TAG, "internal alloc %d bytes failed (free=%d), fallback PSRAM",
+                     (int)bytes, (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            s_buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (s_buf == NULL) {
+                mp_raise_msg(&mp_type_MemoryError,
+                             MP_ERROR_TEXT("LVGL draw buffer alloc failed"));
+            }
+        }
+        s_buf_lines = lines;
 
         lv_tick_set_cb(lv_tick_cb);
 
         s_disp = lv_display_create(LVGL_HOR_RES, LVGL_VER_RES);
         if (s_disp == NULL) {
+            heap_caps_free(s_buf);
+            s_buf = NULL;
             mp_raise_msg(&mp_type_RuntimeError,
                          MP_ERROR_TEXT("lv_display_create failed"));
         }
         lv_display_set_color_format(s_disp, LV_COLOR_FORMAT_RGB565);
         lv_display_set_flush_cb(s_disp, lv_flush_cb);
+        lv_display_set_buffers(s_disp, s_buf, NULL, (uint32_t)bytes,
+                               LV_DISPLAY_RENDER_MODE_PARTIAL);
 
-        if (ferr == ESP_OK && fb0 != NULL && fb1 != NULL) {
-            // 两块的初始内容都清掉，首帧切换时不会露出未初始化内存
-            memset(fb0, 0, FB_BYTES);
-            memset(fb1, 0, FB_BYTES);
-
-            s_buf = NULL;
-            s_buf_lines = LVGL_VER_RES;
-            lv_display_set_buffers(s_disp, fb0, fb1, (uint32_t)FB_BYTES,
-                                   LV_DISPLAY_RENDER_MODE_DIRECT);
-            ESP_LOGI(TAG, "direct double buffer: %p / %p, %d bytes each (PSRAM)",
-                     fb0, fb1, (int)FB_BYTES);
-        } else {
-            // 回退：单缓冲 PARTIAL。拿不到两块 fb 时仍能正常显示，
-            // 缓冲放内部 SRAM（PSRAM 缓冲会让 flash 写期间 DSI 断流，
-            // 但 XIP 配置已在 sdkconfig 里解决 cache 问题，这里只是兜底）。
-            size_t bytes = (size_t)LVGL_HOR_RES * (size_t)lines * sizeof(uint16_t);
-
-            s_buf = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
-            if (s_buf == NULL) {
-                ESP_LOGW(TAG, "internal alloc %d bytes failed (free=%d), fallback PSRAM",
-                         (int)bytes, (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-                s_buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            }
-            if (s_buf == NULL) {
-                lv_display_delete(s_disp);
-                s_disp = NULL;
-                mp_raise_msg(&mp_type_MemoryError,
-                             MP_ERROR_TEXT("LVGL draw buffer alloc failed"));
-            }
-            s_buf_lines = lines;
-            lv_display_set_buffers(s_disp, s_buf, NULL, (uint32_t)bytes,
-                                   LV_DISPLAY_RENDER_MODE_PARTIAL);
-            ESP_LOGW(TAG, "single fb fallback (get_fb=0x%x): %d lines @ %p",
-                     (unsigned)ferr, lines, s_buf);
-        }
-
-        ESP_LOGI(TAG, "display created: %dx%d RGB565",
-                 LVGL_HOR_RES, LVGL_VER_RES);
+        ESP_LOGI(TAG, "display created: %dx%d RGB565, partial, %d lines",
+                 LVGL_HOR_RES, LVGL_VER_RES, lines);
     }
 
     return dsi_make_lvgl_info_dict(LVGL_HOR_RES, LVGL_VER_RES, s_buf_lines);

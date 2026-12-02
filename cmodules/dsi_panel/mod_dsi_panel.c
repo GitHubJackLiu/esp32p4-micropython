@@ -41,13 +41,13 @@
 #define DSI_LANES      2
 #define DSI_MBPS       1500
 #define DPI_CLK_MHZ    80
-// 帧缓冲数。2 = 双缓冲，与 LVGL 的 DIRECT 双缓冲配合：
-// LVGL 直接用 fbs[0]/fbs[1] 当绘制缓冲，内部 sync_areas 保证两块内容一致，
-// flush 时把当前 buffer 指针交给驱动，驱动识别「指针在 fb 内」后只回写
-// cache 并切 cur_fb_index（DMA 帧边界生效，不撕裂）。
-// 注意：自建双缓冲（自己 memcpy 到后台 fb）必须同时写两块，否则内容分叉，
-// 会出现画面回退/控件闪烁 —— 这是之前踩过的坑。
-#define FB_COUNT       2
+// 帧缓冲数。保持 1，与 C 工程 CONFIG_BSP_LCD_DPI_BUFFER_NUMS=1 一致。
+// 实测 2（LVGL DIRECT 双缓冲，直接拿两块 fb 当绘制缓冲）在这块板子上
+// 帧率从 71 掉到 30：三条数据流抢同一条 PSRAM 总线 —— 渲染直接写 fb
+// (1.28MB/帧) + LVGL sync_areas 每帧再拷一份脏区 + DSI 扫描读 fb。
+// 自建双缓冲（只写后台 fb）则会让两块内容分叉，画面回退/控件闪烁。
+// 所以单 fb 是当前唯一同时满足「正确 + 帧率」的选择。
+#define FB_COUNT       1
 
 // 背光 PWM（对应 BSP 的 LEDC 配置）
 //   LEDC 10-bit / 5 kHz。BSP 用 output_invert=1，即 duty 值与引脚电平反相；
