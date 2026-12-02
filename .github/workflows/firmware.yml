@@ -288,6 +288,9 @@ jobs:
             [ -f "$f" ] || continue
             echo "[i] $f"
             grep -E '^CONFIG_(ESPTOOLPY_FLASHFREQ|ESPTOOLPY_FLASHMODE|ESPTOOLPY_FLASHSIZE|ESP32P4_REV_MIN)=' "$f" || true
+            # PSRAM / cache / XIP：判断写 flash 时是否关 cache 的依据
+            echo "--- spiram/cache/xip ---"
+            grep -E '^CONFIG_(SPIRAM_[A-Z0-9_]*|CACHE_[A-Z0-9_]*)=' "$f" || true
           done
 
       - name: ccache 统计

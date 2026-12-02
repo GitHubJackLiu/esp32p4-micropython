@@ -71,6 +71,19 @@ CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 #
 # 代价：启动时多一次 flash->PSRAM 拷贝（固件约 2.6MB）；PSRAM 占用增加；
 # 写 flash 期间本任务不能访问 flash 里的常量（已由 XIP 机制保证）。
+#
+# 注意：XIP 不是单开一项就够。referCode/sdkconfig 是一整套 PSRAM 配置，
+# 只开 XIP 而 PSRAM 仍是默认 QUAD/80MHz 时，运行期不会真正切到 XIP 路径
+# （实测：只加 XIP 后写文件仍青屏）。这里按 referCode 补齐通道模式、
+# 时钟与 L2 cache，让 XIP 的前置条件全部成立。
+#
+#   通道：16-line（HEX）—— 参考工程同款，P4 上 XIP 的高带宽前提
+#   时钟：200MHz —— 默认 80MHz 带宽不够，XIP 取指会拖慢
+#   L2  ：256KB / 128B line —— 默认更小，写 flash 期间行填充效率低
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 CONFIG_SPIRAM_RODATA=y
+CONFIG_CACHE_L2_CACHE_256KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
